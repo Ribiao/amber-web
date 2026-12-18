@@ -222,13 +222,63 @@ func TestLivePackages(t *testing.T) {
 	if os.Getenv("AMBER_TEST_RELEASES") != "1" {
 		t.Skip("set AMBER_TEST_RELEASES=1 to fetch published artifacts")
 	}
+	checkPackages(t, os.Getenv("AMBER_EXPECT_VERSION"), nil)
+}
+
+// Feed the candidate artifacts to the production updater before publication.
+// Only the HTTP transport changes. A missing file can never fall back to GitHub.
+func TestBuiltPackages(t *testing.T) {
+	dir := os.Getenv("AMBER_PACKAGE_DIR")
+	if dir == "" {
+		t.Skip("set AMBER_PACKAGE_DIR to check local release artifacts")
+	}
+	version := os.Getenv("AMBER_EXPECT_VERSION")
+	if !semver.MatchString(version) || version == "0.0.0" {
+		t.Fatal("AMBER_EXPECT_VERSION must be a nonzero release version")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var assets []asset
+	data := make(map[string][]byte)
+	for _, file := range files {
+		name := file.Name()
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data[releaseBase+"v"+version+"/"+name] = body
+		assets = append(assets, asset{Name: name, State: "uploaded", Size: int64(len(body)),
+			Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(body))})
+	}
+	data[latestURL], err = json.Marshal(map[string]any{"tag_name": "v" + version, "assets": assets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPackages(t, version, trip(func(req *http.Request) (*http.Response, error) {
+		if body, ok := data[req.URL.String()]; ok && req.Method == http.MethodGet {
+			return response(http.StatusOK, body), nil
+		}
+		return nil, fmt.Errorf("unexpected request: %s", req.URL)
+	}))
+}
+
+func checkPackages(t *testing.T, expected string, transport http.RoundTripper) {
+	t.Helper()
 	for _, pair := range [][2]string{{"windows", "amd64"}, {"linux", "amd64"}, {"linux", "arm64"}, {"darwin", "arm64"}} {
 		platform, arch := pair[0], pair[1]
 		t.Run(platform+"-"+arch, func(t *testing.T) {
 			f := github("0.0.0", platform, arch)
+			if transport != nil {
+				f.client.Transport = transport
+			}
 			r, err := f.latest(t.Context())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if expected != "" && r.Version != expected {
+				t.Fatalf("expected %s, got %s", expected, r.Version)
 			}
 			if err = f.verifyManifest(t.Context(), r); err != nil {
 				t.Fatal(err)
