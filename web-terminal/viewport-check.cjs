@@ -514,8 +514,10 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
     const scale=pageScaleFactor=>session.send('Emulation.setPageScaleFactor',{pageScaleFactor});
     await scale(1.2);
     await desktop.waitForFunction(()=>document.documentElement.classList.contains('zoomed'));
-    await session.send('Input.synthesizeScrollGesture',{x:420,y:20,xDistance:-86,yDistance:-8,
-      gestureSourceType:'touch',preventFling:true,speed:600});
+    // The desktop context has no touch device. Use the horizontal wheel
+    // path shared with a trackpad, outside the terminal's scroll handler.
+    await desktop.mouse.move(420,20);
+    await desktop.mouse.wheel(86,8);
     await desktop.waitForFunction(()=>visualViewport.offsetLeft>42);
     const within=async selector=>desktop.waitForFunction(s=>{
       const r=document.querySelector(s).getBoundingClientRect(),v=visualViewport;

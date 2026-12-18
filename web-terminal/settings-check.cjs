@@ -185,8 +185,8 @@ async function check(browser,mode,width,height,touch){
       }
     });
     const cdp=await page.context().newCDPSession(page);
-    // Match the mouse path. Dispatching a whole swipe within one frame
-    // can cause Chromium to coalesce it with the following gesture.
+    // Reorder with a controlled drag. End stationary on the destination
+    // so Linux Chromium does not consume the next tap to cancel a fling.
     const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[a]});
     for(let i=1;i<=4;i++){
@@ -194,7 +194,7 @@ async function check(browser,mode,width,height,touch){
       const point={x:a.x+(b.x-a.x)*i/4,y:a.y+(b.y-a.y)*i/4};
       await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[point]});
     }
-    await frame();
+    await page.waitForTimeout(150);
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await cdp.detach();
   }else{
