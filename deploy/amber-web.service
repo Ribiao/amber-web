@@ -1,0 +1,13 @@
+[Unit]
+Description=Amber Web workspace for the current user
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/amber-web -config %h/.config/amber-web/amber-web.toml
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target

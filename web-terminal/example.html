@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="amber-surface" content="terminal-v1">
+<title>Amber 终端渲染测试</title>
+<style>
+* { box-sizing: border-box }
+body { margin:0; background:#141518; color:#f8d688; height:var(--amber-height,100dvh); display:flex; flex-direction:column; padding:12px; font:15px monospace }
+pre { flex:1; min-height:0; overflow:hidden; white-space:pre-wrap; color:#eee }
+input,button { font:inherit; padding:10px; margin:5px 0; background:#24272b; color:inherit; border:1px solid #756243 }
+</style>
+<strong>终端渲染测试 · 本地数据</strong>
+<button>生成 10,000 次更新</button>
+<output></output>
+<pre></pre>
+<input placeholder="键盘与焦点测试" autocomplete="off">
+<script type="module">
+import {createFrameRenderer} from './frame.mjs';
+const root = document.documentElement;
+let count = 0, draws = 0;
+const rows = new Array(48);
+const renderer = createFrameRenderer(() => {
+    document.querySelector('output').textContent =
+        '更新 ' + count + ' · 绘制 ' + (++draws) + ' · 高度 ' + (root.style.getPropertyValue('--amber-height') || '自动');
+    document.querySelector('pre').textContent = Array.from({length:Math.min(count,48)}, (_,i) =>
+        rows[(count-1-i)%48]).join('\n');
+});
+document.querySelector('button').onclick = () => {
+    for(let i=0; i<10000; i++) {
+        rows[count%48] = '$ output ' + (++count);
+        renderer.invalidate();
+    }
+};
+</script>
+</html>

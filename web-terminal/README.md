@@ -1,0 +1,107 @@
+# Amber Web 前端
+
+生产源码只在 `tunnel/internal/desktop/ui/`。工作区由 `index.html` 与 `app.js` 管理，每个终端使用 `surface.html`、`surface.js`、`screen.js` 和 Kitty 图层。Go 将整套资源内嵌到同一份可执行文件。发布前核对 [构建与验证](../design/web/README.md)。无需运行 Android、Gradle 或 7822 Agent。
+
+## 设置、工作区与文件模块
+
+| 要调整的行为 | 实现位置 |
+| --- | --- |
+| 关于与构建信息 | `ui/settings.js` 按需读取同源的 `/version.json`。`tunnel/internal/desktop/version.go` 提供可公开的字段，和部署状态分开 |
+| 设置面板、搜索、主题和保存 | `ui/settings.js`、`ui/settings.css`、`ui/index.html`。与终端共用的主题变量在 `ui/app.css` |
+| 按键编辑与执行 | `ui/key-editor.js` 编辑设置草稿，`ui/keys.js` 只在正常操作时派发按键和附件 |
+| 工作区改名、目录绑定、新终端默认路径 | `ui/workspaces.js` 保存本地分组和目录，启动时使用 HC 现有的 cwd 字段 |
+| Mac 目录选择与新建 | `ui/folders.js`、`ui/folders.css`，由 `directoryClient` 调用 `POST /workspace/directories` |
+| 路径展开、链接和目录句柄 | `tunnel/internal/workspacefs/` 由目录选择和普通文件浏览共用，实际读写遵循服务进程的系统权限 |
+| 路由、请求格式、错误状态 | `tunnel/internal/desktop/server.go` 校验来源，`directories.go` 处理目录请求，`files.go` 处理文件请求 |
+| 文件浏览和传输 | `ui/files.js` 管理导航、预览、上传目标与队列。`ui/file-client.js` 按目录创建独立的传输客户端 |
+| 终端附件与预览 | `ui/workspaces.js` 的 `fileContext` 确定项目，`ui/keys.js` 记录发起会话和草稿，`ui/images.js` 按会话与项目选原图 |
+| 当前目录和项目截图 | `tunnel/internal/projectfs/` 管理目录身份、路径栏、磁盘入口和截图目录。桌面服务通过 `POST /workspace/files` 返回目录标识和可选文件列表 |
+| 流式传输和文件发布 | `tunnel/internal/transferfs/` 通过已打开的目录句柄列出、读取、暂存并发布文件。macOS 发布时用独占重命名 |
+| 旧书签和安装包 | `tunnel/internal/sharefs/` 保留原有相对路径和只读安装包入口，共用文件传输代码 |
+
+表中 `ui/` 均位于 `tunnel/internal/desktop/`。工作区是浏览起点。普通文件操作和明确打开的链接使用运行 Amber 的账号权限。截图只写入发起项目的真实 `.amber/screenshots` 目录。目录标识把已选路径与实际目录绑定，服务重启或目录被替换后需重新打开。切换标签、导航和迟到的网络响应不得重定向上传或把路径送入其他会话。
+
+下载使用浏览器链接，只有小文件的预览读取响应体。普通上传需要确认目标，重名不会覆盖。工作区下载不设 512 MiB 上限，修改上传或旧共享文件上限时同时核对 `internal/transferfs.MaxUpload`、`fileTransfer.limits` 和错误提示。
+
+## 终端输出传输
+
+`internal/desktop/terminal_output.go` 和 `ui/terminal-stream.js` 只扩展 Amber 的 `/attach` 下行。每次连接独占一条 Zstd 流，窗口 64 KiB。各标签共享编译后的 Wasm 模块，解码器、窗口和计数独立。HC、浏览器按键、控制消息和文件接口维持原有格式。
+
+- 首条请求可带 `output: "zstd-stream-v1"`。服务端以 `{"ready":true,"output":"zstd-stream-v1"}` 确认，旧客户端与未协商的连接继续使用 `"ready"` 和原始字节。
+- 解码器未就绪时同时发送 `deferOutput: true`。此时先按协商后的原始格式传输，编译成功后浏览器发送 `{"op":"enableOutput","output":"zstd-stream-v1"}`。首屏无需等待额外往返。
+- 只有协商成功时才解析标记。普通原始消息保持不变，起始 NUL 加倍转义。`00 01` 表示新流，`00 02` 表示延续，后跟两字节小端原始长度减一，再跟 Zstd 数据。每段最多 65,536 字节，立即刷新。直接传输的片段不进入压缩历史。
+- 小于 32 字节直接发送。连续小更新可用至多两个不超过 1 KiB 的块建立历史，每块额外支出上限 16 字节。持续无收益时跳过约 4 KiB 的短更新，大块仍可立即压缩。放弃已编码的块后，下一次压缩必须以新流开始。
+- 后台标签保留压缩数据，绘制时按顺序解码并验证长度。未消费的上限 2 MiB 和 Ghostty 消费后的 HC 流控确认都按原始字节计算。解码出错时丢弃该连接的队列和历史，重新以原始模式接入，不重发输入。
+
+常规构建直接使用内置 `ui/zstd.wasm`，无需额外安装解码工具。若要重建，在项目根目录运行 `web-terminal/zstd/build.sh`，可传入本地发布包的绝对路径。脚本校验 [Zstandard 1.5.7](https://github.com/facebook/zstd/releases/tag/v1.5.7) 归档的 SHA-256，用 Zig 编译解码器并以 Node 验证零外部导入和 640 KiB 内存上限。本次使用 Zig 0.17.0。
+
+## 自适应输出批次
+
+`ui/terminal-batch.js` 为每个接入的终端建立独立队列。它接收原始字节或尚未解压的块，按顺序将结果交给同一套 Ghostty 渲染器。
+
+- 根据解码和同步写入耗时估算每字节成本。常规批次目标 8–128 KiB，剩余数据和短回显可更小。每帧用于处理积压的目标时间为刷新周期的 40%，上限 7 毫秒。滚动和触控期间降到 18%。每轮最多处理 256 KiB，空闲时不轮询。
+- 窗口内有余量时，收满一批就可以处理。首段输出和小回显不用等满。解析耗时上升时快速减小批次，恢复后逐步增大。绘制前还有小段数据时尽量在同一帧内完成。
+- 密集同步更新只在批次尾部最多 8 KiB 内寻找现成的分界。终端模式始终由 Ghostty 判断。拆分后留下的字节必须在覆盖解码器内存或复用临时缓冲区前消费。关闭、断线和解压失败清空队列，暂存标签只暂停处理。
+- 在 Ghostty 的实际写入回调后才累计 HC 确认量。累计 64 KiB 立即发出，小批仍合并 4 毫秒。没有预支确认、修改窗口或重放输入。
+
+## 测试
+
+在项目根目录执行 `node --test web-terminal/*.test.mjs`。浏览器用例需要 Node 能加载 Playwright，可通过 BROWSER_PATH 指定 Chromium 或 Edge。
+
+- `node web-terminal/batch-bench.cjs "dist/web/Amber Web.app"` 在 Mac 上创建临时 HC 会话，使用独立回环端口和 Python 3 输出固定的日志及同步重绘。可顺次传入旧版和新版两个 .app 路径交替比较。默认开启 Zstd，每组五轮，可用 `AMBER_ROUNDS` 指定轮数。`--mobile` 模拟手机视口和 CPU 降速 4 倍，`--echo` 在输出开始约 75 毫秒后输入额外按键，`--plain` 改为直传。每轮都检查 SHA-256、流控字节数和最终画面像素。
+- 用 `node web-terminal/batch-bench.cjs --keys "旧版.app" "dist/web/Amber Web.app"` 测单键回显。每版统计按键到画布绘出对应 PTY 字形、收到回包以及绘制阶段的分位数。可配合 `--plain` 或 `--mobile`。`--keys` 与 `--echo` 互斥。`AMBER_KEY_PACE` 设置按键基本间隔，默认 30 毫秒，每次另加 0 至 12 毫秒。`AMBER_KEY_HOLD` 指定按住时长，默认 0，不能超过基本间隔。见[测试结果](../design/web/README.md#080-按键回显)。
+
+- `node web-terminal/settings-check.cjs` 在桌面、手机、小屏和横屏下验证分类、搜索、拖动排序、快捷回复、保存与取消、通知和模拟软键盘高度。测试使用真实 Ghostty 历史区核对滚轮倍率和刷新后的行数，同时检查「关于」的版本复制、重试与许可加载。
+- 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestProjectFilesBrowser$' -v ./internal/desktop`，验证工作区起点、系统目录、链接、上传选目录、截图和迟到的上传结果。
+- `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
+- `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
+- 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
+- `node web-terminal/pixel-check.cjs` 检查不同像素密度下增量绘制与完整重绘的差异。
+- 在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证文件和终端交互。
+- 在 tunnel 目录执行 `go test -count=1 -run '^TestOutput' ./internal/desktop` 检查协商、跨块历史、短更新、退避、流控及旧版兼容。
+- 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestOutputBrowser$' -v ./internal/desktop` 验证桌面、触屏、解码降级和恢复。在命令前增加 `AMBER_ZSTD_BENCH=1` 可改跑五轮交替开关对照，使用独立回显进程和限速代理，不接触实际终端。
+- `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。测试交替切换四个标签，检查再次创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
+
+## 旧版宿主兼容记录
+
+浏览器负责标签、WebView、前后台状态、可用视口和全屏。终端页面负责连接、终端协议、输出解析、输入法与绘制。页面声明只控制显示行为，不提供原生权限。普通网页不会安装终端脚本。
+
+### 终端页面
+
+在主文档的静态 head 中声明版本。每次导航独立识别一次。单页应用应在首次加载时声明，动态添加标记不会触发重新识别。
+
+```html
+<meta name="amber-surface" content="terminal-v1">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  .terminal { width: var(--amber-width, 100%); height: var(--amber-height, 100dvh); }
+</style>
+```
+
+Android 内置浏览器通过 `terminal-surface.js` 在文档中发布 CSS 像素尺寸。页面无须导入这个脚本。
+
+| 信号 | 含义 |
+|---|---|
+| `window` 的 `amber:viewport` | `event.detail.width` 和 `height`，只在尺寸改变时发送。首次订阅时也可读取根元素的 CSS 变量。 |
+| `window` 的 `amber:active` | `event.detail.active` 表示前台可见性。根元素上的 `data-amber-active` 保留最新状态。 |
+| `document.visibilitychange` | 浏览器原生可见性变化，供独立浏览器使用。 |
+
+### 绘制与会话
+
+```js
+import {createFrameRenderer} from './frame.mjs';
+const renderer = createFrameRenderer(() => drawVisibleRows(model));
+function receive(bytes) {
+    model.consume(bytes);
+    renderer.invalidate();
+}
+// 终端组件真正卸载时调用 renderer.dispose()
+```
+
+按顺序处理每段输出，只合并绘制请求。离开标签后保留一个待绘制标志，不在调度器中堆积原始输出。切回时使用最新模型绘制。实际终端还需要定义滚动历史上限、传输流控与重连策略。不要把键盘输入放进绘制队列。WebView 或系统可能暂停脚本，不能依赖页面在后台持续执行。
+
+`example.html` 使用有界的 48 行模拟数据演示更新合并和键盘行为，不连接远程主机。通过 HTTP 提供此目录即可试用，运行 `node --test surface.test.mjs` 验证浏览器脚本与绘制调度。
+
+### 现有 Ovis
+
+原有 `ovis-dictionaries` 页面继续使用兼容分支。仅当 100dvh 实测为零时才校正 `--app-height`，不接管现有终端的数据处理或绘制。新页面无需仿造 Ovis 的 DOM。

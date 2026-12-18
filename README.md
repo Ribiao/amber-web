@@ -1,0 +1,43 @@
+# Amber Web
+
+在浏览器里连接自己的电脑。Amber Web 提供终端、工作区和文件管理，终端程序由 [Herdr Core（hc）](https://github.com/herdrdev/herdr-core) 独立运行。关闭网页或升级 Amber Web 后，可以重新接入同一个 HC 会话。
+
+[下载安装包](https://github.com/Weakcat/amber-web/releases/latest) · [部署与回退](deploy/README.md) · [操作手册](design/web/README.md) · [构建参数](deploy/README.md#ci-构建版本) · [前端开发和测试](web-terminal/README.md)
+
+> **只在可信的个人网络使用。** Amber Web 不提供独立登录。获准连接的设备可以使用运行账号的终端，并读写该账号可访问的文件。请先检查 NetBird 的设备和端口策略。不要将此服务转发到公网。只需要本机访问时，将 `listen.addresses` 设为 `["localhost"]`。
+
+## 快速开始
+
+在目标电脑安装 HC，运行 `hc --version` 确认可用。需要从另一台设备访问时，在两端登录 NetBird。发布包不包含 HC、NetBird、登录凭据或个人设置。请用同一版本的 `SHA256SUMS` 核对下载文件。
+
+| 平台 | 发布包 | 启动方式 |
+| --- | --- | --- |
+| Windows x64 | `amber-web-windows-amd64.zip` | 解压后在普通桌面 PowerShell 运行 `.\windows.ps1 Install -StartAtLogon`，详见 [Windows 安装](deploy/README.md#windows) |
+| macOS Apple 芯片 | `amber-web-darwin-arm64.zip` | 解压得到 `Amber Web.app`，使用本地临时签名，未经公证。也可以按 [macOS 说明](deploy/README.md#macos) 从源码构建 |
+| Linux x64 / ARM64 | `amber-web-linux-amd64.tar.gz` 或 `amber-web-linux-arm64.tar.gz` | 解压后运行 `./amber-web`。参阅 [Linux 部署](deploy/README.md#linux) |
+
+默认在 IPv4 回环地址和本机活动的 NetBird IPv4 分别监听 TCP 1469。用浏览器打开[本机工作区](http://127.0.0.1:1469/) 或在已授权的其他设备上打开 `http://<电脑的 NetBird IPv4>:1469/`。本机入口在 NetBird 离线时仍能使用。端口和地址均可在 [TOML](tunnel/cmd/amber-web/amber-web.example.toml) 中调整。保持同一主机名和端口可以继续使用原浏览器里保存的工作区和偏好。
+
+## 日常使用
+
+- **工作区**　绑定项目目录，一键新建 Shell、Codex 或 Claude 终端。可以切换标签、重命名和调整分组。结束远端程序需单独确认。
+- **终端**　Ghostty 渲染、Kitty 静态图像、输入法预编辑、滚轮速度和常用按键。桌面侧栏可调宽度，手机抽屉覆盖在终端上方。按键收到实际回显后优先绘制，大量输出自动分批，远程终端可协商 Zstd 流式压缩。
+- **文件**　从项目目录开始浏览，支持预览、下载、断点续传和目录选择。普通上传需确认目标且不覆盖同名文件。终端截图保存在对应项目的 `.amber/screenshots/`，建议将其加入项目的忽略规则。
+- **版本**　在「设置 → 关于」查看服务版本、构建编号和提交标识。更新由管理员手动部署。
+
+## 从源码运行
+
+使用 Go 1.26 或兼容工具链，在仓库根目录执行以下命令。Web 资源随程序嵌入。
+
+```sh
+cd tunnel
+go mod download
+go test ./...
+go run ./cmd/amber-web --local-only
+```
+
+服务入口在 `tunnel/cmd/amber-web/`，HC 接口和工作区服务分别位于 `tunnel/hc/` 与 `tunnel/internal/desktop/`，Web 前端位于 `tunnel/internal/desktop/ui/`。打包脚本及部署工具见 `deploy/`。
+
+## 第三方组件
+
+Ghostty、ghostty-web 和 Zstandard 的许可文件随 [前端资源](tunnel/internal/desktop/ui/) 提供。可执行发布包还附带 Go 运行时与直接依赖的许可说明。仓库仅包含 Amber Web 及相关构建、测试、部署文件。

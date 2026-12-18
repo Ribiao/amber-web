@@ -1,0 +1,1520 @@
+'use strict';
+
+// A TUI may keep its original light palette after another viewer attaches.
+// Adapt only Codex's pale neutral surfaces and low-contrast ink. Reuse a
+// scratch row, leaving the WASM cell pool, attributes and history untouched.
+function installCodexContrast(renderer) {
+  if (!renderer?.renderLine) return () => {};
+  const draw = renderer.renderLine.bind(renderer);
+  const adapted = [], scratch = [];
+  let enabled = false;
+  renderer.renderLine = (row, y, cols) => {
+    if (!enabled) return draw(row, y, cols);
+    let changed = false;
+    for (let x = 0; x < row.length; x++) {
+      const c = row[x];
+      adapted[x] = c;
+      if (c.flags & 16 || !c.width) continue; // Ghostty INVERSE
+      const {bg_r:r, bg_g:g, bg_b:b} = c;
+      const pale = r >= 232 && g >= 232 && b >= 232 &&
+        Math.max(r,g,b) - Math.min(r,g,b) <= 12;
+      if (!pale && (r > 32 || g > 32 || b > 32)) continue;
+      const ink = (54 * c.fg_r + 183 * c.fg_g + 19 * c.fg_b) >> 8;
+      if (!pale && (ink >= 144 || c.codepoint <= 32)) continue;
+      const copy = Object.assign(scratch[x] ||= {}, c);
+      if (pale) {
+        const shade = 255 - g;
+        copy.bg_r = 29 + shade;
+        copy.bg_g = 34 + shade;
+        copy.bg_b = 39 + shade;
+      }
+      if (ink < 144) {
+        // Preserve hue and relative emphasis, including dim placeholders.
+        const lift = Math.max(0, 239 - ink - Math.min(ink, 90));
+        copy.fg_r = Math.min(255, c.fg_r + lift);
+        copy.fg_g = Math.min(255, c.fg_g + lift);
+        copy.fg_b = Math.min(255, c.fg_b + lift);
+      }
+      adapted[x] = copy;
+      changed = true;
+    }
+    adapted.length = row.length;
+    return draw(changed ? adapted : row, y, cols);
+  };
+  return value => {
+    if (enabled === value) return false;
+    enabled = value;
+    return true;
+  };
+}
+
+function installFrameCache(term, renderer, gutter) {
+  // In the pinned build getLine(y) decodes the *entire* WASM viewport
+  // and clones a row. Borrow one cell pool for this synchronous paint.
+  // Never keep its cell references across writes, resizes or frames.
+  const grid = term.wasmTerm;
+  const frameGrid = grid && typeof grid.getViewport === 'function' &&
+    typeof grid.getLine === 'function' && typeof grid.update === 'function' &&
+    typeof grid.needsFullRedraw === 'function' && typeof renderer?.resize === 'function' &&
+    typeof renderer.getMetrics === 'function' && typeof renderer.render === 'function' && typeof renderer.renderLine === 'function';
+  if (!frameGrid) return () => {};
+  const render = renderer.render.bind(renderer);
+  const line = renderer.renderLine.bind(renderer);
+  const cursor = renderer.renderCursor?.bind(renderer);
+  const view = Object.create(grid);
+  let cells = null;
+  // Grapheme decoding may allocate WASM scratch space on its owner.
+  if (grid.getGraphemeString) view.getGraphemeString = grid.getGraphemeString.bind(grid);
+  view.getLine = y => {
+    if (y < 0 || y >= term.rows) return null;
+    if (!cells) {
+      grid.update();
+      cells = grid.getViewport();
+    }
+    const start = y * term.cols;
+    return cells.slice(start, start + term.cols);
+  };
+
+  // A full dirty flag is common for TUIs and for anchored scrollback.
+  // Compare exact cell attributes, never hashes. A grapheme, selection
+  // or hover can change pixels independently of these fields.
+  let saved = null, valid = null, width = 0, height = 0, compare = false;
+  let lastHistory = -1, neighbor = -1;
+  const invalidateRows = () => { valid?.fill(0); lastHistory = -1; };
+
+  // Scrollback growth predicts upward movement, but never proves that
+  // a row stayed the same. Move its pixels and comparison record together,
+  // then verify every row against the new viewport in the normal pass.
+  function advance(count) {
+    if (!gutter || !compare || lastHistory < 0 || count <= 0 || count >= height ||
+        renderer.currentSelectionCoords || renderer.hoveredLinkRange ||
+        renderer.hoveredHyperlinkId || term.hasSelection?.() || term.buffer.active.type !== 'normal') return false;
+    const canvas = renderer.getCanvas?.();
+    const ctx = renderer.ctx;
+    const scale = renderer.devicePixelRatio;
+    const metrics = renderer.getMetrics();
+    if (!canvas || !ctx?.resetTransform || ctx.isContextLost?.() ||
+        canvas.height !== height * metrics.height * scale ||
+        canvas.width !== width * metrics.width * scale) return false;
+    ctx.save();
+    try {
+      ctx.resetTransform();
+      ctx.drawImage(canvas, 0, -count * metrics.height * scale);
+    } catch (_) {
+      invalidateRows();
+      return false;
+    } finally {
+      ctx.restore();
+    }
+    saved.copyWithin(0, count * width * 4);
+    valid.copyWithin(0, count);
+    valid.fill(0, height - count);
+    return true;
+  }
+  // TUIs may rewrite most of the screen while Ghostty reports a partial
+  // update. Only compare rows when dirty cells cover most of the grid.
+  function denseUpdate(rows) {
+    if (rows < 8 || !grid.isRowDirty) return false;
+    let required = Math.ceil(rows * 2 / 3);
+    for (let y = 0; y < rows && required <= rows - y; y++) {
+      if (grid.isRowDirty(y) && --required === 0) return true;
+    }
+    return false;
+  }
+  const resize = renderer.resize.bind(renderer);
+  renderer.resize = (...args) => { invalidateRows(); return resize(...args); };
+  renderer.render = (buffer, force, offset, ...rest) => {
+    if (buffer !== grid) {
+      invalidateRows();
+      return render(buffer, force, offset, ...rest);
+    }
+    // Ghostty's smooth wheel can yield fractional offsets. Its history
+    // selector compares y < offset but indexes using floor(offset). With
+    // fractions that leaves a null history line at the live/history join.
+    // Use the same integer for both halves, including cursor placement.
+    offset = Math.max(0, Math.floor(offset || 0));
+    const {cols, rows} = term;
+    if (width !== cols || height !== rows) {
+      width = cols;
+      height = rows;
+      saved = cols * rows <= 65536 ? new Uint32Array(cols * rows * 4) : null;
+      valid = saved && new Uint8Array(rows);
+      lastHistory = -1;
+    }
+    if (force) invalidateRows();
+    try {
+      const history = offset === 0 ? term.getScrollbackLength() : -1;
+      // Leave sparse updates (including cursor damage) to the normal
+      // painter. These may intentionally redraw a neighboring row.
+      compare = !!(cursor && saved && (force || history < 0 || grid.needsFullRedraw() || denseUpdate(rows)));
+      const shifted = history >= 0 && advance(history - lastHistory);
+      const result = render(view, force || shifted, offset, ...rest);
+      lastHistory = history;
+      return result;
+    } finally {
+      compare = false;
+      neighbor = -1;
+      cells = null;
+      renderer.currentBuffer = grid;
+    }
+  };
+  if (cursor) renderer.renderCursor = (x, y) => {
+    if (valid) valid[y] = 0;
+    return cursor(x, y);
+  };
+  renderer.renderLine = (row, y, cols) => {
+    if (!compare || cols !== width || row.length !== cols || renderer.currentSelectionCoords ||
+        renderer.hoveredHyperlinkId || renderer.hoveredLinkRange) {
+      if (valid) valid[y] = 0;
+      neighbor = y + 1;
+      return line(row, y, cols);
+    }
+    let same = valid[y] === 1;
+    let pos = y * cols * 4;
+    for (let x = 0; x < cols; x++) {
+      const c = row[x];
+      if (c.grapheme_len) {
+        valid[y] = 0;
+        neighbor = y + 1;
+        return line(row, y, cols);
+      }
+      const fg = c.fg_r << 16 | c.fg_g << 8 | c.fg_b;
+      const bg = c.bg_r << 16 | c.bg_g << 8 | c.bg_b;
+      const style = (c.flags << 24 | c.width << 16 | c.hyperlink_id) >>> 0;
+      if (saved[pos] !== c.codepoint || saved[pos+1] !== fg || saved[pos+2] !== bg || saved[pos+3] !== style) {
+        same = false;
+        saved[pos] = c.codepoint;
+        saved[pos+1] = fg;
+        saved[pos+2] = bg;
+        saved[pos+3] = style;
+      }
+      pos += 4;
+    }
+    // Match Ghostty's neighboring-row cleanup for glyphs or line
+    // strokes extending below their own cell.
+    if (!same || y === neighbor) {
+      neighbor = same ? -1 : y + 1;
+      valid[y] = 1;
+      return line(row, y, cols);
+    }
+  };
+  return invalidateRows;
+}
+
+// Read only for an explicit desktop selection or click. Ghostty's wide
+// cells have a trailing spacer which is not a space in the original text.
+// Decode the live viewport at most once, even across several wrapped rows.
+function terminalTextRange(term,start,end,point){
+  const grid=term.wasmTerm,history=term.getScrollbackLength(),cols=term.cols;
+  if(start.absoluteRow>end.absoluteRow||start.absoluteRow===end.absoluteRow&&start.col>end.col)
+    [start,end]=[end,start];
+  let viewport,text='',hit=-1;
+  for(let n=start.absoluteRow;n<=end.absoluteRow;n++){
+    const y=n-history;
+    if(y>=term.rows)break;
+    if(y>=0&&!viewport){grid.update();viewport=grid.getViewport()}
+    const cells=y<0?term.getScrollbackLine(n):viewport;
+    if(!cells)continue;
+    const base=y<0?0:y*cols;
+    const last=n===end.absoluteRow?end.col:cols-1;
+    let x=n===start.absoluteRow?start.col:0;
+    if(x>0&&cells[base+x-1]?.width===2)x--;
+    let row='';
+    for(;x<=last&&x<cols;x++){
+      const c=cells[base+x];
+      if(!c)break;
+      if(point?.absoluteRow===n&&point.col>=x&&point.col<x+(c.width||1))hit=text.length+row.length;
+      if(c.codepoint===0x10eeee)row+=" ";
+      else if(c.grapheme_len)row+=y<0?grid.getScrollbackGraphemeString(n,x):grid.getGraphemeString(y,x);
+      else row+=String.fromCodePoint(c.codepoint||32);
+      if(c.width===2)x++;
+    }
+    const wrapped=n<end.absoluteRow&&y>=0&&grid.isRowWrapped?.(y);
+    text+=wrapped?row:row.trimEnd();
+    if(n<end.absoluteRow&&!wrapped)text+='\n';
+  }
+  return {text,hit};
+}
+
+// Use the same Ghostty 0.4 key encoder as the physical keyboard. Key names
+// are DOM codes. Text is the US keycap after Shift, not the displayed label.
+function terminalKeys(term, options) {
+  const handler = term.inputHandler;
+  const encoder = handler.encoder;
+  const decoder = new TextDecoder();
+  encoder.setOption(options.ALT_ESC_PREFIX, true);
+  const keys = {
+    up:'ArrowUp', down:'ArrowDown', left:'ArrowLeft', right:'ArrowRight',
+    esc:'Escape', tab:'Tab', enter:'Enter', back:'Backspace', del:'Delete',
+    PgUp:'PageUp', PgDn:'PageDown', Ins:'Insert'
+  };
+  const shortcuts = {home:'KeyA', end:'KeyE', word:'KeyW', line:'KeyU', clear:'KeyL', eof:'KeyD', cancel:'KeyC'};
+  const symbols = {
+    Digit1:'1!', Digit2:'2@', Digit3:'3#', Digit4:'4$', Digit5:'5%', Digit6:'6^',
+    Digit7:'7&', Digit8:'8*', Digit9:'9(', Digit0:'0)', Backquote:'\x60~', Minus:'-_',
+    Equal:'=+', BracketLeft:'[{', BracketRight:']}', Backslash:'\\|',
+    Semicolon:';:', Quote:'\'"', Comma:',<', Period:'.>', Slash:'/?'
+  };
+  function encode(name, ctrlKey, altKey, shiftKey) {
+    let code = keys[name] || name;
+    if (shortcuts[name]) {
+      code = shortcuts[name];
+      ctrlKey = true;
+      altKey = shiftKey = false;
+    } else if (name === 'reverse') {
+      code = 'Tab';
+      shiftKey = true;
+      ctrlKey = altKey = false;
+    }
+    const key = handler.mapKeyCode(code);
+    if (key == null) return '';
+    const mods = handler.extractModifiers({ctrlKey, altKey, shiftKey});
+    let utf8 = symbols[code]?.[shiftKey ? 1 : 0];
+    if (code.startsWith('Key')) utf8 = shiftKey ? code[3] : code[3].toLowerCase();
+    if (code === 'Space') utf8 = ' ';
+    encoder.setOption(options.CURSOR_KEY_APPLICATION, term.getMode(1));
+    return decoder.decode(encoder.encode({action:1, key, mods, utf8}));
+  }
+  return {encode, symbols};
+}
+
+// The dock floats above the canvas. No gesture, timeout or popup changes
+// the size Ghostty fits, so there is no PTY reflow when controls retract.
+function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick, onPanel) {
+  const {encode, symbols} = terminalKeys(term, window.GhosttyWeb.KeyEncoderOption);
+  const byId = id => document.getElementById(id);
+  const dock = byId('dock'), edit = byId('edit'), layer = byId('layer');
+  const variants = byId('variants'), choices = byId('choices');
+  const pages = {letters:'alpha', numbers:'symbols', functions:'navigation', shortcuts:'quick'};
+  const buttons = [...document.querySelectorAll('[data-key]')];
+  let ctrl = false, alt = false, shift = false, single = false, tracking = false;
+  let repeat = 0, idle = 0, holdTimer = 0, gesture = null;
+  let anchor = null, anchorWidth = 0;
+  let direct = false, popup = false, backEnabled = false;
+  const modified = () => ctrl || alt || shift;
+  const pressed = (id, value) => byId(id).setAttribute('aria-pressed', String(value));
+  function modifiers(c, a, s) {
+    if (c === ctrl && a === alt && s === shift) return;
+    ctrl = c;
+    alt = a;
+    shift = s;
+    pressed('ctrl', ctrl);
+    pressed('alt', alt);
+    pressed('shift', shift);
+    for (const button of buttons) {
+      const pair = symbols[button.dataset.key];
+      if (pair) button.textContent = pair[shift ? 1 : 0];
+    }
+  }
+  // Anchor only the persistent control strip. The separate tray grows away
+  // from it, flipping below when the user has dragged the strip near the top.
+  function position() {
+    const el = byId('term');
+    const height = el.clientHeight + 4;
+    if (!el.clientWidth || !el.clientHeight) return;
+    if (anchor === null || anchorWidth !== el.clientWidth) {
+      anchorWidth = el.clientWidth;
+      anchor = Math.round(el.clientHeight * .54);
+    }
+    const y = Math.max(58, Math.min(height - 8, anchor));
+    const above = y - 96 - 12, below = height - y - 48 - 12;
+    const flip = above < 300 && (above < 0 || below > above + 32);
+    const room = Math.max(0, flip ? below : above);
+    dock.dataset.below = String(flip);
+    dock.dataset.compact = String(room < 330);
+    dock.dataset.short = String(room < 155);
+    dock.style.setProperty('--anchor', anchor + 'px');
+    dock.style.setProperty('--room', room + 'px');
+    byId('latest').style.setProperty('bottom', flip ? Math.max(8, height - 46) + 'px' : '8px');
+  }
+  function page(name) {
+    for (const [id, pane] of Object.entries(pages)) {
+      byId(pane).hidden = name !== id;
+      pressed(id, name === id);
+    }
+    edit.scrollTop = 0;
+  }
+  function stopRepeat() {
+    clearTimeout(repeat);
+    repeat = 0;
+  }
+  function cancelGesture() {
+    clearTimeout(holdTimer);
+    if (gesture?.moving) {
+      dock.dataset.moving = 'false';
+      dock.style.removeProperty('--slide');
+    }
+    gesture = null;
+  }
+  const grip = byId('grip');
+  const desktopPointer = window.amberTerminal.bindDesktop && !window.amberTerminal.touchMode;
+  function setOpen(open) {
+    dock.dataset.parked = String(!open);
+    byId('actions').inert = byId('main').inert = !open;
+    grip.setAttribute('aria-expanded', String(open));
+    grip.setAttribute('aria-label', (open ? '收起' : '展开') + '终端工具栏，长按移动');
+  }
+  function arm() {
+    clearTimeout(idle);
+    if (document.hidden || dock.dataset.parked === 'true' || repeat || gesture) return;
+    const delay = popup || modified() ? 9000 : 4000;
+    idle = setTimeout(fold, delay);
+  }
+  function sync() {
+    const open = !edit.hidden || !variants.hidden;
+    popup = open;
+    dock.dataset.extra = String(open);
+    const expanded = dock.dataset.parked === 'false';
+    if (backEnabled !== expanded) {
+      backEnabled = expanded;
+      onPanel(expanded);
+    }
+    layer.setAttribute('aria-expanded', String(open));
+    layer.setAttribute('aria-label', open ? '收起组合键' : '展开组合键');
+
+    position();
+    arm();
+  }
+  function panel(open, once = false) {
+    stopRepeat();
+    cancelGesture();
+    single = once;
+    modifiers(false, false, false);
+    variants.hidden = true;
+    edit.hidden = !open;
+    if (open) {
+      if (dock.dataset.parked === 'true') setOpen(true);
+      // The IME already supplies letters. Offer only modifier and page keys.
+      byId('letters').hidden = direct;
+      page(direct ? null : 'letters');
+    }
+    sync();
+  }
+  function fold() {
+    if (dock.dataset.parked === 'true' && !gesture && !popup && !modified()) return;
+    setOpen(false);
+    panel(false);
+  }
+  function mouse(active) {
+    tracking = active;
+    dock.dataset.mouse = String(active);
+    pressed('mouse', active);
+    sync();
+  }
+  function action(id, click) {
+    const button = byId(id);
+    button.onmousedown = e => e.preventDefault();
+    button.onclick = () => { click(); arm(); };
+    if (['draft','mouse','direct','layer'].includes(id)) movable(button, button.onclick);
+    else if (id !== 'ctrl') bindPress(button);
+  }
+  action('draft', openDraft);
+  action('mouse', () => {
+    if (!tracking && !canClick()) return showHint('当前程序未开启鼠标点击');
+    mouse(!tracking);
+    if (tracking) showHint('轻触可点击 · 再点鼠标图标关闭');
+    fold();
+  });
+  action('layer', () => panel(!popup));
+  action('direct', () => { panel(false); openKeyboard(); });
+  action('ctrl', () => {
+    if (!variants.hidden) panel(false);
+    if (edit.hidden && !direct) panel(true, true);
+    modifiers(!ctrl, alt, shift);
+  });
+  action('alt', () => modifiers(ctrl, !alt, shift));
+  action('shift', () => modifiers(ctrl, alt, !shift));
+  for (const id of Object.keys(pages)) action(id, () => page(direct && !byId(pages[id]).hidden ? null : id));
+
+  function press(name, hold, explicit) {
+    stopRepeat();
+    const mods = explicit || [ctrl, alt, shift];
+    let text;
+    try { text = encode(name, ...mods); } catch (_) { text = ''; }
+    modifiers(false, false, false);
+    if (!text) return showHint('此按键暂不支持');
+    if (single || !variants.hidden || (direct && popup)) panel(false);
+    send(text);
+    if (hold) {
+      const tick = () => {
+        if (document.hidden) return;
+        send(text);
+        repeat = setTimeout(tick, 90);
+      };
+      repeat = setTimeout(tick, 90);
+    }
+    arm();
+  }
+
+  // Only commit plain ASCII to the one-shot chord. Do not apply modifiers
+  // to terminal replies, pasted strings or individual Chinese IME candidates.
+  function type(text) {
+    if (!direct || !modified()) return send(text);
+    let key = ({'\r':'enter','\t':'tab','\x7f':'back','\x1b[3~':'del',' ':'Space'})[text];
+    if (/^[a-z]$/i.test(text)) key = 'Key' + text.toUpperCase();
+    const symbol = text.length === 1 && Object.entries(symbols).find(([, pair]) => pair.includes(text));
+    if (symbol) key = symbol[0];
+    if (!key) {
+      panel(false);
+      return showHint('组合键请用英文单键，未发送文字');
+    }
+    press(key, false, [ctrl, alt, shift || !!(symbol && symbol[1][1] === text)]);
+  }
+
+  // A second gesture path for common chords, without opening another keyboard.
+  // A short tap commits only on release. Holding opens a choice strip. A slide
+  // selects on release inside the actual button, otherwise nothing is sent.
+  const options = {
+    ctrl: ['C','Z','D','R','L','W','U'].map(letter => ['⌃' + letter,'Key' + letter, true]),
+    esc: [['Esc','esc'],['⌃C','cancel'],['⌃Z','KeyZ',true],['Alt ←','left',false,true],['Alt →','right',false,true]],
+    tab: [['⇧ Tab','reverse'],['Ctrl Tab','tab',true],['Ctrl ⇧ Tab','tab',true,false,true]],
+    enter: [['⇧ ↵','enter',false,false,true],['Alt ↵','enter',false,true],['Ctrl ↵','enter',true],['⌃J','KeyJ',true]]
+  };
+  function selectOption(option) {
+    const [, name, c = false, a = false, s = false] = option;
+    press(name, false, [c, a, s]);
+  }
+  function reveal(g) {
+    if (gesture !== g || g.shown) return;
+    clearTimeout(holdTimer);
+    g.shown = true;
+    edit.hidden = true;
+    single = false;
+    modifiers(false, false, false);
+    const keys = options[g.name].map(option => {
+      const button = document.createElement('button');
+      button.textContent = option[0];
+      button.onmousedown = e => e.preventDefault();
+      button.onclick = () => selectOption(option);
+      bindPress(button);
+      return button;
+    });
+    choices.replaceChildren(...keys);
+    variants.hidden = false;
+    sync();
+  }
+  function point(g, e) {
+    if (!inside(g.bounds, e) || Math.hypot(e.clientX - g.x, e.clientY - g.y) > 12) g.moved = true;
+    const towardChoices = dock.dataset.below === 'true' ? e.clientY - g.y : g.y - e.clientY;
+    if (!g.shown && towardChoices > 16) reveal(g);
+    if (!g.shown || !g.moved) return -1;
+    let picked = -1;
+    for (let i = 0; i < choices.children.length; i++) {
+      const button = choices.children[i];
+      const r = button.getBoundingClientRect();
+      const hit = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+      if (hit) picked = i;
+      button.dataset.picked = String(hit);
+    }
+    return picked;
+  }
+  function variantsFor(button, name) {
+    const tap = button.onclick;
+    button.onclick = e => { if (!e?.detail && !e?.pointerType) tap(e); };
+    button.oncontextmenu = e => e.preventDefault();
+    button.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0 || gesture) return;
+      e.preventDefault();
+      button.setPointerCapture(e.pointerId);
+      clearTimeout(idle);
+      const g = gesture = {name, id:e.pointerId, x:e.clientX, y:e.clientY, bounds:button.getBoundingClientRect()};
+      holdTimer = setTimeout(() => reveal(g), 385);
+    };
+    button.onpointermove = e => {
+      if (gesture?.id === e.pointerId) point(gesture, e);
+    };
+    button.onpointerup = e => {
+      const g = gesture;
+      if (!g || g.id !== e.pointerId) return;
+      const i = point(g, e);
+      cancelGesture();
+      if (g.moved && i >= 0) selectOption(options[name][i]);
+      else if (g.moved) panel(false);
+      else if (!g.shown) tap(e);
+      arm();
+    };
+    button.onlostpointercapture = button.onpointercancel = e => {
+      if (gesture && gesture.id === e.pointerId) panel(false);
+    };
+  }
+  // Commit taps on release. Crossing a key boundary, scrolling, or losing
+  // capture cancels the tap. Never retarget a slide to an adjacent key.
+  function inside(r, e) {
+    return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+  }
+  function bindPress(button, repeatKey) {
+    const tap = button.onclick;
+    button.onclick = e => { if (!e?.detail && !e?.pointerType) tap(e); };
+    const owns = e => gesture?.button === button && (!e || gesture.id === e.pointerId);
+    const cancel = e => {
+      if (!owns(e)) return;
+      stopRepeat();
+      cancelGesture();
+      arm();
+    };
+    button.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0 || gesture) return;
+      e.preventDefault();
+      clearTimeout(idle);
+      button.setPointerCapture(e.pointerId);
+      const g = gesture = {id:e.pointerId, button, bounds:button.getBoundingClientRect()};
+      if (repeatKey) holdTimer = setTimeout(() => {
+        if (gesture !== g || document.hidden) return;
+        g.repeated = true;
+        press(repeatKey, true);
+        // One-shot Ctrl closes the palette, but this finger still owns repeat.
+        gesture = g;
+      }, 430);
+    };
+    button.onpointermove = e => { if (owns(e) && !inside(gesture.bounds, e)) cancel(e); };
+    button.onpointerup = e => {
+      if (!owns(e)) return;
+      const commit = !gesture.repeated && inside(gesture.bounds, e);
+      cancel(e);
+      if (commit) tap(e);
+    };
+    button.onlostpointercapture = button.onpointercancel = cancel;
+  }
+  for (const button of buttons) {
+    const key = button.dataset.key;
+    button.onmousedown = e => e.preventDefault();
+    button.onclick = () => press(key, false);
+    if (options[key]) variantsFor(button, key);
+    else bindPress(button, ['back','left','right','up','down'].includes(key) ? key : null);
+  }
+  variantsFor(byId('ctrl'), 'ctrl');
+  // Taps commit only on release. A hold explicitly transfers this pointer
+  // to positioning, so releasing after a drag can never send a key.
+  function movable(button, tap) {
+    const owns = e => gesture?.handle === button && gesture.id === e.pointerId;
+    function cancel(e) {
+      if (!owns(e)) return;
+      cancelGesture();
+      arm();
+    }
+    button.onclick = e => { if (!e?.detail && !e?.pointerType) tap(); };
+    button.onmousedown = e => e.preventDefault();
+    button.onpointerdown = e => {
+      if (!e.isPrimary || e.button !== 0 || gesture) return;
+      e.preventDefault();
+      clearTimeout(idle);
+      button.setPointerCapture(e.pointerId);
+      const g = gesture = {id:e.pointerId,handle:button,x:e.clientX,y:e.clientY};
+      g.drag = () => {
+        if (gesture !== g || document.hidden) return;
+        clearTimeout(holdTimer);
+        g.moving = true;
+        g.start = dock.getBoundingClientRect().bottom;
+        g.home = dock.dataset.side === 'left' ? 0 : 1;
+        dock.dataset.moving = 'true';
+      };
+      holdTimer = setTimeout(g.drag, 330);
+    };
+    button.onpointermove = e => {
+      if (!owns(e)) return;
+      const g = gesture;
+      if (!g.moving) {
+        const delta=Math.hypot(e.clientX-g.x,e.clientY-g.y);
+        if (desktopPointer && button===grip && e.pointerType==='mouse' && delta>4) g.drag();
+        else { if (delta>9) cancel(e); return; }
+        if (!g.moving) return;
+      }
+      const el = byId('term');
+      anchor = Math.round(Math.min(el.clientHeight-4, Math.max(58, g.start+e.clientY-g.y)));
+      // When compact, the handle follows the finger and docks at the
+      // nearest edge on release. The open keys stay inside the viewport.
+      if (dock.dataset.parked === 'true') {
+        const range = Math.max(0,el.clientWidth-48);
+        const travel = Math.max(0, Math.min(range,g.home*range+e.clientX-g.x));
+        g.side = travel < range/2 ? 'left' : 'right';
+        dock.style.setProperty('--slide',(travel-g.home*range)+'px');
+      }
+      position();
+    };
+    button.onpointerup = e => {
+      if (!owns(e)) return;
+      const g = gesture;
+      if (g.side) dock.dataset.side = g.side;
+      cancel(e);
+      if (!g.moving && Math.hypot(e.clientX-g.x,e.clientY-g.y)<=9) tap();
+    };
+    button.onlostpointercapture = button.onpointercancel = cancel;
+  }
+  if (desktopPointer) grip.title='终端按键 · 点击展开或收起，拖动换位';
+  movable(grip, () => {
+    if (dock.dataset.parked === 'true') { setOpen(true); sync(); }
+    else fold();
+  });
+  // Host actions share the same tap, hold-to-drag and cancellation rules.
+  window.amberTerminal.bindDock?.(movable);
+  dock.addEventListener('pointerdown', () => clearTimeout(idle), true);
+  dock.addEventListener('pointerup', arm, true);
+  dock.addEventListener('pointercancel', arm, true);
+  dock.oncontextmenu = e => e.preventDefault();
+  setOpen(false);
+  return {
+    resume: arm,
+    dismiss() {
+      if (dock.dataset.parked === 'true' && !modified() && !gesture) return false;
+      fold();
+      return true;
+    },
+    editor(active) {
+      if (direct === active) return;
+      direct = active;
+      dock.dataset.direct = String(active);
+      panel(false);
+    },
+    type, position, fold,
+    chordActive: () => direct && modified(),
+    reset() { fold(); mouse(false); },
+    mouseActive() {
+      if (tracking && !canClick()) mouse(false);
+      return tracking;
+    }
+  };
+}
+
+(async () => {
+  const post = obj => window.amberTerminal.postMessage(JSON.stringify(obj));
+  let stopped = false;
+  function fail() {
+    if (!stopped) post({op: 'error'});
+    stopped = true;
+  }
+  try {
+    const el = document.getElementById('term');
+    const {init, Terminal, FitAddon} = window.GhosttyWeb;
+    // The pinned UMD includes its WASM as a data URL. Never request a
+    // terminal.attach until the renderer, input and flow control are ready.
+    await init();
+    const validSize = n => Number.isInteger(n) && n >= 10 && n <= 18;
+    const initialSize = Number(window.location.hash.slice(1));
+    const term = new Terminal({
+      fontSize: validSize(initialSize) ? initialSize : 10, fontFamily: 'monospace',
+      theme: {background: '#121619', foreground: '#e7e8e9', cursor: '#ffc284'},
+      scrollback: 5000, disableStdin: true, cursorBlink: false
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open(el);
+    const renderer = term.renderer;
+    // Ghostty Web 0.4.0 measures the Latin capital M. Reserve enough space
+    // above and below the baseline for the Android CJK fallback face too.
+    let repaint = false, emojiScale = 1;
+    // Compose negative z layers below glyphs and above or below cell fills.
+    // Install before the contrast and dirty-row adapters, so both still apply.
+    let graphics;
+    if (renderer?.renderLine && renderer?.renderCellBackground) {
+      const line = renderer.renderLine.bind(renderer);
+      renderer.renderLine = (row,y,cols) => {
+        const layers = graphics?.under(y);
+        if (layers) return kittyRenderLine(renderer,row,y,cols,layers);
+        return line(row,y,cols);
+      };
+    }
+    const setContrast = installCodexContrast(renderer);
+    window.setCodexContrast = value => {
+      if (!setContrast(!!value)) return;
+      repaint = true;
+      invalidate();
+    };
+    function fitGlyphs() {
+      if (!renderer || typeof renderer.resize !== 'function') return;
+      const metrics = renderer.metrics;
+      const oldHeight = metrics?.height, oldBaseline = metrics?.baseline, oldWidth = metrics?.width;
+      const ctx = renderer.getCanvas?.()?.getContext('2d');
+      if (metrics && ctx) {
+        ctx.save();
+        ctx.font = term.options.fontSize + 'px ' + term.options.fontFamily;
+        const sample = ctx.measureText('Agpy测试渲染国█');
+        const emoji = ctx.measureText('✅🔥');
+        // A 6.00098px Android mono advance is effectively 6px. Avoid
+        // rounding a subpixel font-table error into an entire extra column.
+        const advance = ctx.measureText('M').width;
+        if (advance > 1 && advance - Math.floor(advance) < 0.05)
+          metrics.width = Math.floor(advance);
+        ctx.restore();
+        const ascent = Math.ceil(sample.actualBoundingBoxAscent);
+        const descent = Math.ceil(sample.actualBoundingBoxDescent);
+        if (ascent > 0 && descent >= 0) {
+          // Lay out the text grid using text bounds. Fit taller emoji in
+          // their own cells instead of padding every line of the terminal.
+          metrics.baseline = ascent;
+          metrics.height = Math.max(ascent + Math.max(3, descent), Math.ceil(term.options.fontSize * 1.15));
+          emojiScale = Math.min(1, ascent / (emoji.actualBoundingBoxAscent || ascent),
+            (metrics.height - ascent) / (emoji.actualBoundingBoxDescent || 1));
+        }
+      }
+      // Match native resolution only if each cell maps to whole pixels.
+      // Otherwise Ghostty may reallocate its canvas on every redraw.
+      const dpr = window.devicePixelRatio || renderer.devicePixelRatio;
+      if (!Number.isFinite(dpr)) return;
+      const exact = metrics && Number.isInteger(metrics.width * dpr) && Number.isInteger(metrics.height * dpr);
+      const scale = exact || Number.isInteger(dpr) ? dpr : Math.max(1, Math.min(2, Math.round(dpr)));
+      if (scale === renderer.devicePixelRatio && oldWidth === metrics?.width && oldHeight === metrics?.height &&
+          oldBaseline === metrics?.baseline) return;
+      renderer.devicePixelRatio = scale;
+      renderer.resize(term.cols, term.rows);
+      repaint = true;
+    }
+
+    // FitAddon reserves 15 CSS pixels beyond the canvas. Keep the thumb
+    // there instead of erasing the rightmost cells on each scroll.
+    const gutter = typeof renderer?.renderScrollbar === 'function' &&
+      typeof term.showScrollbar === 'function' && typeof el.style.setProperty === 'function';
+    if (gutter) {
+      renderer.renderScrollbar = () => {};
+      term.showScrollbar = () => {};
+    }
+    fitGlyphs();
+
+    // Android fallback fonts leave gaps in box outlines when line height
+    // exceeds glyph height. Connect plain light rules at cell boundaries.
+    // Styled text, hyperlinks and selections stay on Ghostty's text path.
+    if (renderer?.ctx && typeof renderer.renderCellText === 'function') {
+      const glyph = renderer.renderCellText.bind(renderer);
+      const rules = new Map(Object.entries({
+        '─':'lr','│':'ud','┌':'rd','┐':'ld','└':'ru','┘':'lu',
+        '├':'urd','┤':'uld','┬':'lrd','┴':'lru','┼':'lrud',
+        '╭':'rd','╮':'ld','╰':'ru','╯':'lu'
+      }).map(([ch, edges]) => [ch.codePointAt(0), edges]));
+      renderer.renderCellText = (cell, col, row) => {
+        const cp = cell.codepoint;
+        if (cp === 0x10eeee) return; // Kitty placeholder, never a printable glyph
+        if ((cp === 0 || cp === 32) && !cell.flags && !cell.grapheme_len &&
+            !cell.hyperlink_id && !renderer.hoveredLinkRange) return;
+        if (emojiScale < 1 && (cp >= 0x1f000 && cp <= 0x1faff || cp >= 0x2300 &&
+            cp < 0x2c00 && cell.width === 2)) {
+          const {width, height, baseline} = renderer.metrics;
+          const ctx = renderer.ctx;
+          ctx.save();
+          try {
+            ctx.translate((1-emojiScale)*(col+cell.width/2)*width,(1-emojiScale)*(row*height+baseline));
+            ctx.scale(emojiScale,emojiScale);
+            return glyph(cell, col, row);
+          } finally { ctx.restore(); }
+        }
+        const edges = cp >= 0x2500 && cp <= 0x2570 && rules.get(cp);
+        if (!edges || cell.flags || cell.width !== 1 || cell.hyperlink_id || cell.grapheme_len ||
+            renderer.currentSelectionCoords || renderer.hoveredLinkRange) return glyph(cell, col, row);
+        const {width:w, height:h} = renderer.metrics;
+        const ctx = renderer.ctx;
+        const x = col * w, y = row * h;
+        const a = x + w / 2, b = y + h / 2;
+        ctx.save();
+        ctx.strokeStyle = 'rgb(' + cell.fg_r + ',' + cell.fg_g + ',' + cell.fg_b + ')';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        if (cp >= 0x256d) {
+          const end = edges[1] === 'u' ? y : y + h;
+          ctx.moveTo(edges[0] === 'l' ? x : x + w, b);
+          ctx.arcTo(a, b, a, end, Math.min(w, h) / 2);
+          ctx.lineTo(a, end);
+        } else {
+          ctx.moveTo(edges.includes('l') ? x : a, b);
+          ctx.lineTo(edges.includes('r') ? x + w : a, b);
+          ctx.moveTo(a, edges.includes('u') ? y : b);
+          ctx.lineTo(a, edges.includes('d') ? y + h : b);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+    }
+
+    const invalidateRows = installFrameCache(term, renderer, gutter);
+
+    // The pinned Ghostty Web 0.4.0 starts a perpetual RAF even with a steady
+    // cursor. Drive its normal render pass once per dirty frame instead.
+    // If a future build lacks these hooks, leave its own scheduler running.
+    let cursorVisible = true;
+    let paint = null, hover = 0, writing = false, positionIME;
+    // DEC synchronized updates may span many HC packets and animation
+    // frames. Ghostty parses the mode, so split escapes and text that merely
+    // looks like an escape need no second parser. Only hold presentation:
+    // writes, input and flow-control acknowledgements must keep moving.
+    let syncTimer = 0, syncTimedOut = false;
+    function waitForCommit() {
+      if (!term.getMode(2026)) {
+        if (syncTimer) clearTimeout(syncTimer);
+        syncTimer = 0;
+        syncTimedOut = false;
+        return false;
+      }
+      if (syncTimedOut) return false;
+      if (!syncTimer) {
+        syncTimer = setTimeout(() => {
+          syncTimer = 0;
+          syncTimedOut = true;
+          invalidate();
+        }, 180);
+      }
+      return true;
+    }
+    const onDemand = Number.isInteger(term.animationFrameId) &&
+      typeof term.startRenderLoop === 'function' && typeof term.onSelectionChange === 'function';
+    // While panning an unchanged grid, move the overlapping pixels as one
+    // block. Ghostty still draws all exposed rows, including wide characters.
+    // Any write, layout, selection or pointer change requires a normal pass.
+    let paintedOffset = 0, canSlide = typeof term.hasSelection === 'function' &&
+      typeof term.getScrollbackLine === 'function' && typeof renderer?.getCanvas === 'function';
+    function slide(offset) {
+      const delta = offset - paintedOffset;
+      if (!canSlide || offset <= 0 || paintedOffset <= 0 || !Number.isInteger(offset) ||
+          !delta || Math.abs(delta) >= term.rows || (!gutter && term.scrollbarOpacity !== 1) ||
+          term.hasSelection() || renderer.currentSelectionCoords || renderer.hoveredHyperlinkId ||
+          renderer.hoveredLinkRange || alternate()) return false;
+      const canvas = renderer.getCanvas?.();
+      const grid = term.wasmTerm;
+      if (!canvas || !grid?.getLine || !renderer.renderLine || !renderer.renderScrollbar) return false;
+      const {height, width} = renderer.getMetrics();
+      const scale = renderer.devicePixelRatio;
+      if (canvas.height !== height * term.rows * scale || canvas.width !== width * term.cols * scale) return false;
+      const ctx = canvas.getContext('2d');
+      if (!ctx || ctx.isContextLost?.()) return false;
+      const shift = delta * height * scale;
+      const history = term.getScrollbackLength();
+      const start = delta > 0 ? 0 : term.rows + delta;
+      const end = delta > 0 ? delta : term.rows;
+      ctx.save();
+      try {
+        ctx.resetTransform();
+        invalidateRows();
+        ctx.drawImage(canvas, 0, shift);
+        ctx.scale(scale, scale);
+        // Full redraw clears the next row after rasterizing each line. Near
+        // the join, keep subpixel descenders off the already copied pixels.
+        if (delta > 0) {
+          ctx.beginPath();
+          ctx.rect(0, 0, width * term.cols, height * end);
+          ctx.clip();
+        }
+        // A fast swipe can expose many live rows. getLine decodes the entire
+        // grid per call. Borrow just one viewport, after all history reads.
+        let live;
+        for (let y = start; y < end; y++) {
+          let row;
+          if (y < offset) row = term.getScrollbackLine(history - offset + y);
+          else if (grid.getViewport && grid.update) {
+            if (!live) {
+              grid.update();
+              live = grid.getViewport();
+            }
+            const first = (y - offset) * term.cols;
+            row = live.slice(first, first + term.cols);
+            if (row.length !== term.cols) return false;
+          } else row = grid.getLine(y - offset);
+          if (!row) return false;
+          renderer.renderLine(row, y, term.cols);
+        }
+      } finally {
+        ctx.restore();
+      }
+      if (!gutter) renderer.renderScrollbar(offset, history, term.rows, 1);
+      return true;
+    }
+    graphics = window.createKittyGraphics?.(term, () => invalidate(), text => {
+      if (ready && !stopped) post({op:'automatic', text});
+    });
+    const writeOutput = graphics ? graphics.write : term.write.bind(term);
+    let lastEcho = -Infinity, echoTimer = null;
+    function cancelEcho() {
+      if (echoTimer !== null) clearTimeout(echoTimer);
+      echoTimer = null;
+    }
+    // Both paint paths use Ghostty's dirty rows, cursor, image layers,
+    // synchronized update handling and native IME anchor.
+    function draw() {
+      paint = null;
+      cancelEcho();
+      if (stopped || waitForCommit()) return;
+      const offset = term.getViewportY();
+      const redrawLayers = graphics?.prepare(offset);
+      let reused = false;
+      try { if (!redrawLayers) reused = slide(offset); } catch (_) { canSlide = false; }
+      const visible = offset > 0 || term.getMode(25);
+      // Hiding a stationary cursor can leave its painted block behind:
+      // the cursor moved neither row nor column, so no row was dirty.
+      if ((redrawLayers || repaint || (cursorVisible && !visible)) && renderer?.render && term.wasmTerm) {
+        renderer.render(term.wasmTerm, true, offset, term, term.scrollbarOpacity);
+      } else if (!reused) {
+        term.startRenderLoop();
+        cancelAnimationFrame(term.animationFrameId);
+      }
+      graphics?.paint(offset);
+      positionIME?.(renderer?.lastCursorPosition, renderer?.metrics);
+      cursorVisible = visible;
+      repaint = false;
+      paintedOffset = Number.isInteger(offset) ? offset : 0;
+    }
+    function drawFrame() {
+      if (stopped) return;
+      // Keep the paint token set while receive() drains a short tail.
+      window.amberTerminal.beforePaint?.();
+      draw();
+    }
+    function invalidate(scrollOnly = false) {
+      if (scrollOnly !== true) paintedOffset = 0;
+      if (!onDemand || stopped || paint !== null) return;
+      paint = requestAnimationFrame(drawFrame);
+    }
+    function drawEcho(trailing = false) {
+      if (paint === null || stopped || document.hidden || window.amberTerminal.active?.() === false ||
+          term.getViewportY() > 0) return;
+      // Several replies to one key may land together. Whichever runs
+      // first (the frame or the short trailing timer) cancels the other.
+      const now = performance.now();
+      const remaining = 4 - (now - lastEcho);
+      if (!trailing && remaining > 0) {
+        if (echoTimer === null) echoTimer = setTimeout(() => {
+          echoTimer = null;
+          drawEcho(true);
+        }, Math.ceil(remaining));
+        return;
+      }
+      lastEcho = now;
+      cancelAnimationFrame(paint);
+      draw();
+    }
+    if (onDemand) {
+      cancelAnimationFrame(term.animationFrameId);
+      term.onSelectionChange(invalidate);
+      renderer?.getCanvas?.()?.addEventListener('contextrestored', () => {
+        if (stopped) return;
+        renderer.resize(term.cols, term.rows);
+        renderer.render(term.wasmTerm, true, term.getViewportY(), term, term.scrollbarOpacity);
+        invalidate();
+      });
+      // Ghostty resolves links asynchronously after mouse movement.
+      el.addEventListener('mousemove', () => {
+        invalidate();
+        clearTimeout(hover);
+        hover = setTimeout(invalidate, 100);
+      });
+      el.addEventListener('mouseleave', invalidate);
+      window.addEventListener('focus', invalidate);
+      document.addEventListener('visibilitychange', invalidate);
+      invalidate();
+    }
+
+    // Keep WebView editing inside the IME textarea. Ghostty makes its
+    // container editable and cancels beforeinput, including on Android.
+    el.removeAttribute('contenteditable');
+    const keyboard = term.textarea;
+    // The canvas is a reader. Only the explicit keyboard control may start
+    // an IME session. WebView can keep an editor focused after Android Back.
+    const direct = document.getElementById('direct');
+    let composing = false, drafting = false, panel;
+    function markDirect(active) {
+      panel?.editor(active);
+      direct.setAttribute('aria-pressed', String(active));
+      direct.setAttribute('aria-label', active ? '收起直输键盘' : '打开直输键盘');
+    }
+    function closeEditor() {
+      // IMEs can pause mid-composition without sending compositionend.
+      // Never carry a pending candidate over to the next keyboard visit.
+      composing = false;
+      markDirect(false);
+      keyboard.readOnly = true;
+      keyboard.setAttribute('inputmode', 'none');
+      if (document.activeElement === keyboard) keyboard.blur();
+    }
+    closeEditor();
+    keyboard.setAttribute('enterkeyhint', 'enter');
+    keyboard.setAttribute('autocomplete', 'off');
+    keyboard.setAttribute('autocapitalize', 'none');
+    keyboard.setAttribute('autocorrect', 'off');
+    keyboard.spellcheck = false;
+    keyboard.addEventListener('blur', closeEditor);
+    window.closeTerminalEditor = closeEditor;
+    // Ghostty attaches its own mouse/touch focus handlers to the canvas.
+    // Keep physical keyboard events on the non-editable terminal container.
+    el.addEventListener('mousedown', e => {
+      if (window.amberTerminal.bindDesktop || e.target === keyboard) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (keyboard.readOnly) el.focus({preventScroll:true});
+    }, true);
+    el.addEventListener('beforeinput', e => {
+      if (e.target !== keyboard || keyboard.readOnly || drafting) return;
+      e.stopPropagation();
+      if (composing || e.isComposing || !e.cancelable) return;
+      if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward') {
+        e.preventDefault();
+        panel.type(e.inputType === 'deleteContentBackward' ? '\x7f' : '\x1b[3~');
+        resetIME();
+      }
+    }, true);
+    let ready = false, bracketed = false;
+    window.enableInput = () => {
+      if (!stopped) {
+        term.options.disableStdin = false;
+        ready = true;
+      }
+    };
+    window.amberTerminal.onmessage = event => window.receive(event.data);
+    window.receive = (encoded, echo = false) => {
+      if (stopped) return;
+      try {
+        const bytes = typeof encoded === 'string'
+          ? Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
+          : new Uint8Array(encoded);
+        const offset = term.getViewportY();
+        const history = offset > 0 ? term.getScrollbackLength() : 0;
+        invalidate();
+        // Ghostty parses synchronously, resets the viewport to live, then
+        // signals completion on the next frame. Restore the anchor before
+        // paint, never in the callback where it could override a new gesture.
+        writing = true;
+        writeOutput(bytes, () => {
+          if (stopped) return;
+          const mode = term.hasBracketedPaste();
+          if (mode !== bracketed) {
+            bracketed = mode;
+            post({op: 'pasteMode', enabled: mode});
+          }
+          post({op: 'credit', count: bytes.length});
+        });
+        panel.mouseActive();
+        if (offset > 0 && !alternate()) {
+          const added = term.getScrollbackLength() - history;
+          term.scrollToLine(offset + Math.max(0, added));
+        }
+        writing = false;
+        if (offset > 0 || !latest.hidden) indicator();
+        // Never draw speculative input or advance HC credit here. Only
+        // genuine, already parsed, foreground output is eligible.
+        if (echo === true && !offset && bytes.length <= 4096) drawEcho();
+        else cancelEcho();
+      } catch (_) {
+        fail();
+      }
+    };
+    const input = text => {
+      if (!ready || stopped) return;
+      bottom();
+      // Keep UTF-16 pairs intact across Android message boundaries.
+      for (let start = 0; start < text.length;) {
+        let end = Math.min(text.length, start + 16000);
+        if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+        post({op: 'input', text: text.slice(start, end)});
+        start = end;
+      }
+    };
+    term.onData(input);
+    // Handle committed IME text once. Ghostty handles physical control keys.
+    // Some Android IMEs do not issue DEL on an empty input connection.
+    function resetIME() {
+      keyboard.value = '\u200b';
+      keyboard.setSelectionRange(1, 1);
+    }
+    resetIME();
+    el.addEventListener('keydown', e => {
+      // The Web host has already handled workspace shortcuts in document
+      // capture. Leave Command defaults (reload, copy, paste...) to the
+      // browser before Ghostty can consume them as plain terminal text.
+      if (e.metaKey && window.amberTerminal.bindDesktop) {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (drafting) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      if (e.keyCode === 229 || composing || e.isComposing) {
+        e.stopPropagation();
+      } else if (panel.chordActive() && (e.key === 'Enter' || e.key === 'Tab') &&
+                 !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        panel.type(e.key === 'Enter' ? '\r' : '\t');
+        resetIME();
+      } else if (e.key === 'Backspace' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        panel.type('\x7f');
+        resetIME();
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        panel.type(e.key);
+      }
+    }, true);
+    el.addEventListener('compositionstart', e => {
+      e.stopPropagation();
+      if (!keyboard.readOnly && !drafting) composing = true;
+    }, true);
+    el.addEventListener('compositionupdate', e => e.stopPropagation(), true);
+    el.addEventListener('compositionend', e => {
+      e.stopPropagation();
+      composing = false;
+      if (keyboard.readOnly || drafting) return;
+      if (e.data) panel.type(e.data);
+      resetIME();
+    }, true);
+    el.addEventListener('input', e => {
+      e.stopPropagation();
+      if (keyboard.readOnly || drafting || composing || e.isComposing) return;
+      if (e.inputType === 'deleteContentBackward') panel.type('\x7f');
+      else if (e.inputType === 'deleteContentForward') panel.type('\x1b[3~');
+      else if (e.inputType === 'insertLineBreak' || e.inputType === 'insertParagraph') panel.type('\r');
+      else if (e.inputType === 'insertText' || e.inputType === 'insertReplacementText') {
+        // Some keyboards commit via a replacement and omit InputEvent.data.
+        // Only inspect our single-use editor, never the terminal or clipboard.
+        const committed = e.data ?? keyboard.value.replace(/^\u200b/, '');
+        if (committed) panel.type(committed);
+      }
+      resetIME();
+    }, true);
+
+    // Scroll local history directly. Full-screen programs only receive wheel
+    // reports if they explicitly opted into SGR mouse tracking, never arrows.
+    const latest = document.getElementById('latest');
+    const hint = document.getElementById('hint');
+    const alternate = () => term.buffer.active.type === 'alternate';
+    let frame = 0, hintTimer = 0, drag = null;
+    function stopFling() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    function showHint(text) {
+      hint.textContent = text;
+      hint.hidden = false;
+      clearTimeout(hintTimer);
+      hintTimer = setTimeout(() => { hint.hidden = true; }, 1500);
+    }
+    function indicator() {
+      const n = Math.round(term.getViewportY());
+      const max = term.getScrollbackLength();
+      latest.hidden = !n || !max || alternate();
+      if (gutter) {
+        if (latest.hidden) el.style.removeProperty('--thumb-size');
+        else {
+          el.style.setProperty('--thumb-size', (100 * term.rows / (term.rows + max)) + '%');
+          el.style.setProperty('--thumb-pos', (100 * (1 - n / max)) + '%');
+        }
+      }
+      if (latest.hidden) return;
+      hint.hidden = true;
+      latest.textContent = '↓ 回到底部 · ' + n + ' 行';
+    }
+    function bottom() {
+      stopFling();
+      if (term.getViewportY() > 0) term.scrollToBottom();
+    }
+    term.onScroll(() => {
+      if (writing) return;
+      window.amberTerminal.gesture?.();
+      panel.mouseActive();
+      indicator();
+      invalidate(true);
+    });
+    latest.onclick = bottom;
+    function move(lines) {
+      if (!lines) return true;
+      const before = term.getViewportY();
+      term.scrollLines(-lines);
+      return term.getViewportY() !== before;
+    }
+    // Trackpads deliver many sub-row deltas. Accumulate the remainder
+    // locally, never leave the terminal parked a fraction above live output.
+    let wheelCarry = 0, lastWheel = -Infinity, wheelTarget, lastSpeed;
+    function mouseWheel(point, lines, limit = 4) {
+      // Ghostty Web's default alternate-screen handler sends arrow keys,
+      // even when the program requests mouse reports. Never fall through.
+      if (!term.hasMouseTracking() || !term.getMode(1006) || term.getMode(1016)) return false;
+      const cell = mouseCell(point, true);
+      if (cell) {
+        const report = '\x1b[<' + (lines < 0 ? 64 : 65) + ';' + cell + 'M';
+        input(report.repeat(Math.min(limit, Math.abs(lines))));
+      }
+      return true;
+    }
+    term.attachCustomWheelEventHandler?.(event => {
+      if (stopped || document.hidden || event.ctrlKey || event.metaKey || !event.deltaY) return true;
+      const h = renderer.getMetrics().height;
+      if (!h) return true;
+      const alt = alternate();
+      const speed = window.amberTerminal.wheelSpeed?.() ?? 1;
+      const delta = event.deltaY * (event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? term.rows : 1 / h);
+      // A slow, discrete mouse notch can be less than one row at 0.25×.
+      // Retain its fraction between notches, but discard stale trackpad noise.
+      const idle = event.timeStamp - lastWheel > 180 && (speed >= 1 || Math.abs(delta) < 1);
+      const fresh = wheelTarget !== alt || lastSpeed !== speed || idle;
+      if (fresh || wheelCarry * event.deltaY < 0) wheelCarry = 0;
+      wheelTarget = alt;
+      lastSpeed = speed;
+      lastWheel = event.timeStamp;
+      // Limit a wheel notch to the usual four SGR steps *before* scaling.
+      // Even a page-sized delta sends at most one small input batch.
+      wheelCarry += (alt ? Math.max(-4, Math.min(4, delta)) : delta) * speed;
+      const lines = Math.trunc(wheelCarry);
+      wheelCarry -= lines;
+      if (!lines) return true;
+      stopFling();
+      if (alt) {
+        if (!mouseWheel(event, lines, 16) && hint.hidden) showHint('当前程序没有开启滚轮滚动');
+      } else if (!move(-lines)) wheelCarry = 0;
+      return true;
+    });
+    function fling(speed, rowHeight) {
+      let time = performance.now(), carry = 0;
+      function step(now) {
+        frame = 0;
+        if (stopped || alternate()) return;
+        const dt = Math.min(35, Math.max(1, now - time));
+        time = now;
+        carry += speed * dt;
+        speed *= Math.exp(-dt / 215);
+        const lines = Math.trunc(carry / rowHeight);
+        carry -= lines * rowHeight;
+        if (move(lines) && Math.abs(speed) > 0.055) frame = requestAnimationFrame(step);
+      }
+      frame = requestAnimationFrame(step);
+    }
+    // Only a live, explicitly mouse-aware program may receive taps. Ignore
+    // the canvas gutter and partial rows, using the actual cell rectangle.
+    function canClick() {
+      return ready && !stopped && !document.hidden && term.getViewportY() === 0 &&
+        term.hasMouseTracking() && term.getMode(1006) && !term.getMode(1016) &&
+        (term.getMode(1000) || term.getMode(1002) || term.getMode(1003));
+    }
+    function mouseCell(t, clamp = false) {
+      const canvas = term.renderer.getCanvas?.() || el;
+      const r = canvas.getBoundingClientRect();
+      const w = r.width / term.cols;
+      const h = r.height ? r.height / term.rows : term.renderer.getMetrics().height;
+      const x = 1 + Math.floor((t.clientX - r.left) / w);
+      const y = 1 + Math.floor((t.clientY - r.top) / h);
+      if (clamp && Number.isFinite(x) && Number.isFinite(y))
+        return Math.min(term.cols, Math.max(1, x)) + ';' + Math.min(term.rows, Math.max(1, y));
+      if (x >= 1 && x <= term.cols && y >= 1 && y <= term.rows) return x + ';' + y;
+    }
+    // Ghostty owns local selection. Only a stationary primary click can
+    // become an SGR pair. Never forward partial presses, hover or a drag.
+    if (window.amberTerminal.bindDesktop && !window.amberTerminal.touchMode) {
+      const canvas = renderer.getCanvas();
+      let press;
+      const reset = () => { press = null; };
+      const plain = e => !e.button && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+      canvas.addEventListener('mousedown', e => {
+        reset();
+        if (!plain(e) || e.detail > 1) return;
+        const cell = mouseCell(e);
+        if (cell) press = {cell, x:e.clientX, y:e.clientY, alt:alternate(),
+          live:canClick(), offset:term.getViewportY()};
+      }, true);
+      canvas.addEventListener('mousemove', e => {
+        if (press && Math.hypot(press.x-e.clientX, press.y-e.clientY) > 4) reset();
+      });
+      canvas.addEventListener('mouseleave', reset);
+      canvas.addEventListener('wheel', reset, {passive:true});
+      window.addEventListener('blur', reset);
+      canvas.addEventListener('click', e => {
+        const p = press;
+        reset();
+        if (!p || !plain(e) || e.detail > 1 || term.hasSelection() ||
+            p.alt !== alternate() || p.offset !== term.getViewportY() || p.cell !== mouseCell(e)) return;
+        const [x,y] = p.cell.split(';').map(Number);
+        if (graphics?.preview(e) || window.amberTerminal.previewAt?.(term,x-1,y-1)) {
+          e.stopImmediatePropagation();
+          return;
+        }
+        if (p.live && canClick()) {
+          const report = '\x1b[<0;' + p.cell;
+          input(report + 'M' + report + 'm');
+        }
+      }, true);
+      // The pinned selection helper also calls copy on an ordinary click
+      // and reuses the IME editor on HTTP. Copy only a real selection,
+      // keeping the editor and the last clipboard contents intact on click.
+      const selection = term.selectionManager;
+      if (selection?.getSelection && term.wasmTerm?.getViewport) {
+        selection.getSelection = () => {
+          const {selectionStart:a,selectionEnd:b} = selection;
+          return a && b && term.hasSelection() ? terminalTextRange(term,a,b).text : '';
+        };
+      }
+      if (selection?.copyToClipboard) selection.copyToClipboard = async text => {
+        if (!term.hasSelection() || !text || stopped || document.hidden) return;
+        let copied = false;
+        try {
+          if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+            copied = true;
+          }
+        } catch {}
+        // The web surface supplies text/plain on the native copy event.
+        if (!copied && term.hasSelection()) {
+          try { copied = document.execCommand('copy'); } catch {}
+        }
+        if (!stopped) showHint(copied ? '已复制选区' : '自动复制受限，请使用浏览器的复制命令');
+      };
+    }
+    el.addEventListener('touchstart', e => {
+      const consumed = panel.dismiss() || !!frame;
+
+      stopFling();
+      const t = e.touches[0];
+      drag = e.touches.length === 1 ? {
+        image: !consumed && graphics?.hit(t),
+        click: !consumed && panel.mouseActive() && mouseCell(t),
+        start: t.clientY, last: t.clientY, x: t.clientX, time: e.timeStamp,
+        speed: 0, carry: 0, moved: false, alt: alternate(), h: term.renderer.getMetrics().height || 18
+      } : null;
+    }, {capture:true, passive:true});
+    el.addEventListener('touchmove', e => {
+      const d = drag;
+      if (!d || e.touches.length !== 1 || alternate() !== d.alt) { drag = null; return; }
+      const t = e.touches[0];
+      if (!d.moved && Math.abs(t.clientY - d.start) < 5 && Math.abs(t.clientX - d.x) < 5) return;
+      d.moved = true;
+      e.preventDefault();
+      e.stopPropagation();
+      const delta = t.clientY - d.last;
+      const dt = Math.max(5, e.timeStamp - d.time);
+      d.speed = Math.max(-3.5, Math.min(3.5, .4 * d.speed + .6 * delta / dt));
+      d.time = e.timeStamp;
+      d.last = t.clientY;
+      d.carry += delta * (d.alt ? 1 : 1.25);
+      const lines = Math.trunc(d.carry / d.h);
+      if (!lines) return;
+      d.carry -= lines * d.h;
+      if (d.alt) {
+        if (!mouseWheel(t, -lines) && !d.notified) {
+          d.notified = true;
+          showHint('当前程序没有开启滚轮滚动');
+        }
+      } else if (!term.getScrollbackLength()) {
+        if (!d.notified) showHint('还没有可滚动的历史');
+        d.notified = true;
+      } else move(lines);
+    }, {capture:true, passive:false});
+    el.addEventListener('touchend', e => {
+      const d = drag;
+      drag = null;
+      // Also consume long presses, interrupted flings and multi-touch
+      // endings before they reach Ghostty's unconditional touchend focus.
+      e.preventDefault();
+      e.stopPropagation();
+      const up = e.changedTouches?.[0];
+      if (d?.image && !d.moved && up && e.timeStamp-d.time < 350 && d.image===graphics?.hit(up) &&
+          graphics.preview(up)) return;
+      if (d?.click && !d.moved && up && e.timeStamp - d.time < 350 && d.alt === alternate() &&
+          panel.mouseActive() && mouseCell(up) === d.click) {
+        const report = '\x1b[<0;' + d.click;
+        input(report + 'M' + report + 'm');
+      }
+      if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed, d.h);
+    }, {capture:true, passive:false});
+    el.addEventListener('touchcancel', () => { drag = null; stopFling(); }, true);
+
+    function openKeyboard() {
+      if (!ready || stopped || document.hidden || document.getElementById('kitty-preview')?.open) return;
+      if (document.activeElement === keyboard && !keyboard.readOnly) {
+        closeEditor();
+        post({op:'hideKeyboard'});
+        return;
+      }
+      keyboard.readOnly = false;
+      resetIME();
+      keyboard.setAttribute('inputmode', 'text');
+      keyboard.focus({preventScroll:true});
+      markDirect(true);
+      post({op:'keyboard'});
+    }
+    function openDraft() {
+      if (!ready || stopped || document.hidden) return;
+      // Stop accepting commits synchronously. Leave DOM focus intact until
+      // Compose takes the input connection, since blur asks Android to hide it.
+      drafting = true;
+      composing = false;
+      panel.reset();
+      markDirect(false);
+      post({op:'draft'});
+    }
+    const dock = document.getElementById('dock'), draft = document.getElementById('draft');
+    window.setDraftState = (open, pending) => {
+      drafting = open;
+      if (open && !dock.hidden) panel.reset();
+      dock.hidden = open;
+      dock.dataset.pending = draft.dataset.pending = String(pending);
+      draft.setAttribute('aria-label', pending ? '继续输入草稿与附件' : '输入草稿与附件');
+    };
+    panel = installKeyPanel(term, input, openKeyboard, openDraft, showHint, canClick,
+      open => post({op:'keyPanel', open}));
+    window.dismissKeyPanel = () => {
+      const dialog = document.getElementById('kitty-preview');
+      if (dialog?.open) { dialog.close(); return true; }
+      return panel.dismiss();
+    };
+    window.kittyImageAt = point => !!graphics?.hit(point);
+    // Let the desktop host retain Ghostty's mouse selection and focus the IME
+    // directly. The Android bridge has no desktop hooks.
+    positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);
+    function suspend() {
+      cancelEcho();
+      drag = null;
+      panel.reset();
+      closeEditor();
+    }
+    window.addEventListener('blur', suspend);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); else panel.resume(); });
+    window.jumpToLive = bottom;
+    let previous = '';
+    function resize() {
+      if (stopped || el.clientWidth < 40 || el.clientHeight < 24) return;
+      panel.position();
+      // Avoid losing the final IME animation step to FitAddon's cooldown.
+      const size = fit.proposeDimensions();
+      if (!size || size.cols < 2 || size.rows < 1) return;
+      const id = size.cols + 'x' + size.rows;
+      if (id === previous) return;
+      // Preserve the first visible history row across a height-only resize.
+      // The offset is relative to the *new* live grid after Ghostty resizes.
+      const offset = term.getViewportY();
+      const anchor = offset > 0 && size.cols === term.cols && !alternate()
+        ? term.getScrollbackLength() - offset : null;
+      drag = null;
+      const oldHistory = term.getScrollbackLength();
+      term.resize(size.cols, size.rows);
+      graphics?.resize(term.getScrollbackLength()-oldHistory);
+      if (anchor !== null) term.scrollToLine(Math.max(0, term.getScrollbackLength() - anchor));
+      if (anchor !== null || !latest.hidden) indicator();
+      invalidate();
+      previous = id;
+      post({op: 'size', cols: term.cols, rows: term.rows});
+    }
+    window.setTerminalFontSize = size => {
+      if (stopped || !validSize(size) || size === term.options.fontSize) return;
+      term.options.fontSize = size;
+      fitGlyphs();
+      invalidate();
+      resize();
+    };
+    let pending = 0;
+    const observer = new ResizeObserver(() => {
+      clearTimeout(pending);
+      pending = setTimeout(resize, 80);
+    });
+    observer.observe(el);
+    window.addEventListener('pagehide', () => {
+      stopped = true;
+      clearTimeout(pending);
+      clearTimeout(hover);
+      clearTimeout(syncTimer);
+      cancelEcho();
+      if (paint !== null) cancelAnimationFrame(paint);
+      stopFling();
+      panel.reset();
+      clearTimeout(hintTimer);
+      observer.disconnect();
+      graphics?.dispose();
+      term.dispose();
+    }, {once:true});
+    resize();
+  } catch (_) {
+    fail();
+  }
+})();

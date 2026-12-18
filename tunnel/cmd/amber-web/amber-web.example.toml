@@ -1,0 +1,19 @@
+# Amber Web 共用一个端口。修改后重新启动服务。
+[listen]
+port = 1469
+# localhost 绑定 127.0.0.1，netbird 自动选择本机已登录的 NetBird IPv4。
+# 仅本机可用 ["localhost"]，仅远程可用 ["netbird"]。
+# 也可把 netbird 换成指定的本机 NetBird IPv4，地址不符时不会改绑其他网卡。
+addresses = ["localhost", "netbird"]
+# peer = "100.64.0.23"   # 可选，只允许这一个已连接的 NetBird 对端
+
+[hc]
+# Windows 优先查找 %LOCALAPPDATA%\Programs\herdr-core\hc.exe，其余系统优先 ~/.local/bin/hc
+# 也可以使用 PATH 中的 hc，或在此填写绝对路径。
+# executable = "~/.local/bin/hc"
+# Windows 上 --init-config 会单独指定 amber-web 会话。
+# session = "work"       # 不指定时使用 HC 默认会话
+
+[files]
+# 可选，提供只读安装包目录。未设置时沿用已有的 dist.path。
+# releases = "~/Projects/Amber/dist"

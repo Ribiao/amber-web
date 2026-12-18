@@ -1,0 +1,95 @@
+/* A path can be entered directly in either form. Browsing uses the same
+   folder picker without resizing the terminal or opening the file share. */
+#fields label[for=workspacePath]{margin-bottom:7px}
+.pathField,.folderInput,#folderPathBar,#folderTools,#makeFolder{display:flex;align-items:center;gap:8px;min-width:0}
+.pathField{margin-bottom:15px}
+.pathField input,.folderInput{
+  min-width:0;flex:1;background:var(--bg);border:1px solid var(--line);border-radius:9px;height:38px
+}
+.pathField input,#folderPath,#selectedPath{font:12.5px/1.5 ui-monospace,Menlo,monospace}
+.pathField input{padding:0 10px}
+.pathField button,#newFolder{padding:0 11px;height:38px;border:1px solid var(--line);border-radius:9px}
+.pathField button svg,#newFolder svg{color:var(--amber)}
+.pathField input:focus,.folderInput:focus-within{border-color:var(--amber)}
+#removeWorkspace{color:var(--muted);font-size:12.5px;margin:16px 0 0 -5px}
+#removeWorkspace:hover{color:var(--red)}
+#fields input[readonly]{color:var(--muted);border-color:transparent;background:var(--chrome)}
+#dialog .problem{margin:10px 0 0;overflow-wrap:anywhere}
+#folderPicker{
+  width:min(518px,96vw);max-width:100%;max-height:none;overflow:hidden;
+  border-radius:18px;padding:0
+}
+#folderPicker::backdrop{background:#05080c4d}
+.folderBody{
+  height:min(548px,calc(var(--view-height) - 32px));display:flex;flex-direction:column;
+  --pad:18px;--control:36px
+}
+#folderPicker header,#folderPicker footer{
+  justify-content:space-between;padding:0 var(--pad);gap:13px;color:var(--ink)
+}
+#folderPicker header{height:55px}
+#folderHeading{margin:0;font-size:17px;font-weight:610}
+#closeFolder{margin-right:-8px;color:var(--muted)}
+#folderPicker button{min-height:var(--control);min-width:var(--control);border-radius:9px;touch-action:manipulation}
+#folderPicker button:not(.primary):active{background:var(--line)}
+#folderPathBar,#folderTools,#makeFolder{flex:none;margin:0 var(--pad) 10px;gap:8px}
+#folderPathBar{gap:2px;margin-left:calc(var(--pad) - 8px)}
+#folderParent{margin-right:5px}
+.folderInput{height:calc(var(--control) + 2px);gap:0;overflow:hidden}
+.folderInput span{display:flex;color:var(--muted);padding-left:10px}
+.folderInput input{flex:1;height:100%;padding:0 9px;width:100%}
+.folderInput #goFolder{color:var(--amber)}
+#showHiddenFolders{color:var(--muted)}
+#showHiddenFolders[aria-pressed=true]{color:var(--amber);background:var(--hover)}
+#folderMessage{font-size:12px;padding:1px var(--pad) 10px;line-height:1.5;overflow-wrap:anywhere}
+#folderList{
+  flex:1;min-height:0;border-top:1px solid var(--line);padding:6px 9px;
+  overflow:auto;scrollbar-width:thin;overscroll-behavior:contain
+}
+#folderList p{text-align:center;padding:24px 8px}
+#folderList button{width:100%;justify-content:flex-start;gap:10px;padding-inline:10px}
+#folderList button span{flex:1;text-align:left}
+#folderList svg:first-child{color:var(--amber);width:17px;height:17px}
+#folderList svg:last-child{color:var(--muted);width:14px;height:14px}
+#folderList[inert]{opacity:.55}
+#folderPicker footer{min-height:68px;padding-block:10px;border-top:1px solid var(--line)}
+#folderPicker footer>div{min-width:0}
+#folderCount{display:block;color:var(--muted);font-size:12px;margin-bottom:2px}
+#selectedPath{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:580;color:var(--ink)}
+#folderPicker .primary{border-radius:10px;height:calc(var(--control) + 2px)}
+@media(pointer:coarse),(max-width:760px){
+  #dialog{width:min(440px,calc(100vw - 22px));max-width:100%;padding:19px;border-radius:18px}
+  #dialog input,#dialog select,.folderInput input,.folderInput #folderPath{font-size:16px}
+  #dialog button,.pathField input{min-height:42px}
+  #folderPicker{
+    width:min(520px,100%);margin:auto auto 0;border-radius:20px 20px 0 0;
+    padding-bottom:env(safe-area-inset-bottom)
+  }
+  .folderBody{height:min(660px,calc(var(--view-height) - 14px - env(safe-area-inset-bottom)));--control:42px;--pad:14px}
+  #folderPicker button{font-size:14px}
+  #folderPicker header{height:56px}
+  #folderList button{min-height:45px;font-size:15px}
+  #folderList{padding:4px}
+  #folderList svg:first-child{width:19px;height:19px}
+  #selectedPath{font-size:12px}
+  #newFolder{padding-inline:9px}
+}
+@media(max-height:470px){
+  .folderBody{--control:35px;--pad:11px;height:calc(var(--view-height) - 8px - env(safe-area-inset-bottom))}
+  #folderPicker header{height:40px}
+  #folderPicker footer{min-height:47px;padding-block:5px}
+  #folderPathBar,#folderTools,#makeFolder{margin-bottom:5px}
+  #folderList button{min-height:38px}
+  #folderMessage{padding-block:2px}
+}
+#folderDrives:not([hidden]){
+  display:flex;gap:7px;overflow-x:auto;scrollbar-width:thin;flex:none;
+  margin:0 var(--pad) 9px
+}
+#folderDrives button{
+  gap:7px;padding:0 12px;color:var(--muted);font-variant-numeric:tabular-nums;
+  border:1px solid var(--line);background:var(--bg)
+}
+#folderDrives button[aria-pressed=true]{color:var(--amber);background:var(--hover)}
+#folderDrives button svg{width:16px;height:16px}
+@media(max-height:470px){#folderDrives:not([hidden]){margin-bottom:5px}}

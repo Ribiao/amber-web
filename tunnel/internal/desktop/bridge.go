@@ -1,0 +1,375 @@
+package desktop
+
+import (
+	"amber/hc"
+	"amber/internal/projectfs"
+	"amber/internal/workspacefs"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+type server struct {
+	allow                           func(string) bool
+	host, bin, session, share, apps string
+	folders                         workspacefs.Browser
+	projects                        *projectfs.Registry
+	control                         control
+	events                          eventHub
+}
+type action struct {
+	Op, Address, Program, Folder, Text string
+	Created                            int64
+	Cols, Rows, Count                  int
+	Output                             string
+	DeferOutput                        bool
+}
+type terminal struct {
+	Address, Name, Title, Cwd, State string
+	Created                          int64 `json:"created_ms"`
+	Labels                           map[string]string
+	Status                           *struct{ App, State string }
+	Foreground                       *struct {
+		Name, Cwd string
+		Argv      []string
+	}
+	Argv []string
+}
+type tab struct {
+	Address, Title, Group, Folder, Program, State string
+	Agent                                         string
+	StartFolder                                   string `json:",omitempty"`
+	Created                                       int64
+}
+
+var identifier = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}$")
+
+func first(options ...string) string {
+	for _, s := range options {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+func executableName(name string, args []string) string {
+	if name == "" && len(args) > 0 {
+		name = args[0]
+	}
+	base := func(s string) string {
+		name := strings.TrimPrefix(filepath.Base(s), "-")
+		switch strings.ToLower(filepath.Ext(name)) {
+		case ".exe", ".cmd", ".bat", ".js":
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+		}
+		return name
+	}
+	tool := base(name)
+	if (tool == "node" || tool == "nodejs" || tool == "bun") && len(args) > 1 {
+		tool = base(args[1])
+	}
+	return tool
+}
+
+func program(name, app string, args []string) string {
+	tool := executableName(name, args)
+	switch tool {
+	case "codex", "claude", "gemini", "opencode", "aider":
+		for i, s := range args {
+			if s == "--" {
+				break
+			}
+			value := ""
+			if (s == "--model" || s == "-m") && i+1 < len(args) {
+				value = args[i+1]
+			}
+			if strings.HasPrefix(s, "--model=") {
+				value = strings.TrimPrefix(s, "--model=")
+			}
+			if identifier.MatchString(value) && !strings.HasPrefix(strings.ToLower(value), "sk-") {
+				return value
+			}
+		}
+	default:
+		if identifier.MatchString(app) {
+			return app
+		}
+	}
+	if identifier.MatchString(tool) {
+		return tool
+	}
+	return "Shell"
+}
+
+// The browser never receives raw argv, environment, screen text or arbitrary labels from a list.
+func (t terminal) tab() tab {
+	start := t.Cwd
+	var name, app string
+	if t.Foreground != nil {
+		name = t.Foreground.Name
+		t.Argv = t.Foreground.Argv
+		t.Cwd = first(t.Foreground.Cwd, t.Cwd)
+	}
+	if t.Status != nil {
+		app = t.Status.App
+		t.State = first(t.Status.State, t.State)
+	}
+	title := first(t.Labels["ovis.pane"], t.Labels["ovis.tab"], t.Name, t.Title)
+	tool := program(name, app, t.Argv)
+	agent := ""
+	for _, v := range []string{app, executableName(name, t.Argv)} {
+		switch strings.ToLower(strings.TrimSuffix(v, ".js")) {
+		case "codex", "claude", "gemini", "opencode", "aider":
+			agent = strings.ToLower(strings.TrimSuffix(v, ".js"))
+		}
+	}
+	return tab{Address: t.Address, Title: title, Group: first(t.Labels["ovis.workspace"], t.Labels["herdr.space"]), Folder: t.Cwd, StartFolder: start, Program: tool, State: t.State, Created: t.Created, Agent: agent}
+}
+func (a action) matches(t terminal) bool {
+	return a.Address != "" && a.Address == t.Address && a.Created > 0 && a.Created == t.Created && t.State != "finished"
+}
+
+func call(c *hc.Client, request error, id int, dest any) error {
+	if request != nil {
+		return request
+	}
+	p, err := c.Read()
+	if err != nil {
+		return err
+	}
+	var reply struct {
+		ID     int
+		Result json.RawMessage
+		Error  *struct{ Message string }
+	}
+	if binary.LittleEndian.Uint32(p) != 0 || p[4] != 0 || json.Unmarshal(p[9:], &reply) != nil || reply.ID != id {
+		return errors.New("HC 响应不匹配")
+	}
+	if reply.Error != nil {
+		return errors.New("HC 请求失败，请检查终端、目录或程序")
+	}
+	return json.Unmarshal(reply.Result, dest)
+}
+func list(c *hc.Client) ([]terminal, error) {
+	var result struct{ Terminals []terminal }
+	err := call(c, c.List(), 2, &result)
+	return result.Terminals, err
+}
+func verify(c *hc.Client, a action) error {
+	rows, err := list(c)
+	if err != nil {
+		return err
+	}
+	for _, t := range rows {
+		if a.matches(t) {
+			return nil
+		}
+	}
+	return errors.New("原终端已结束或发生变更")
+}
+func run(c *hc.Client, a action) (any, error) {
+	switch a.Op {
+	case "list":
+		rows, err := list(c)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]tab, 0, len(rows))
+		for _, t := range rows {
+			if t.State != "finished" {
+				out = append(out, t.tab())
+			}
+		}
+		return out, nil
+	case "new":
+		var t terminal
+		if err := call(c, c.NewTab(a.Program, a.Folder), 3, &t); err != nil {
+			return nil, err
+		}
+		return t.tab(), nil
+	case "kill":
+		if err := verify(c, a); err != nil {
+			return nil, err
+		}
+		var t terminal
+		return true, call(c, c.KillTerminal(a.Address), 5, &t)
+	}
+	return nil, errors.New("不支持此操作")
+}
+func (s *server) api(w http.ResponseWriter, r *http.Request) {
+	if r.Method != "POST" {
+		http.Error(w, "POST only", 405)
+		return
+	}
+	var a action
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&a) != nil {
+		http.Error(w, "请求格式错误", 400)
+		return
+	}
+	result, err := s.request(r.Context(), a)
+	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(result)
+}
+
+func (s *server) socket(w http.ResponseWriter, r *http.Request) {
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(16 << 10)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	if r.URL.Path == "/events" {
+		closed := ws.CloseRead(ctx)
+		events, unsub := s.subscribe()
+		defer unsub()
+		for {
+			select {
+			case <-closed.Done():
+				return
+			case msg, ok := <-events:
+				if !ok {
+					return
+				}
+				write, stop := context.WithTimeout(closed, 5*time.Second)
+				err := wsjson.Write(write, ws, msg)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}
+	// Only terminal attachments need an initial message. Events subscribe
+	// immediately after the common NetBird and same-origin checks.
+	var a action
+	initial, done := context.WithTimeout(ctx, 5*time.Second)
+	err = wsjson.Read(initial, ws, &a)
+	done()
+	if err != nil || a.Address == "" || a.Created <= 0 || a.Cols < 2 || a.Cols > 1024 || a.Rows < 1 || a.Rows > 1024 {
+		ws.Close(websocket.StatusPolicyViolation, "invalid terminal")
+		return
+	}
+	c := hc.NewClient()
+	defer c.Close()
+	timeout := time.AfterFunc(15*time.Second, c.Close)
+	defer timeout.Stop()
+	if c.ConnectLocal(s.bin, s.session) != nil {
+		return
+	}
+
+	if verify(c, a) != nil {
+		ws.Close(4004, "terminal changed")
+		return
+	}
+	var result struct {
+		Channel   int64
+		Automatic bool `json:"automatic_input"`
+		Terminal  terminal
+	}
+	if call(c, c.Attach(a.Address, a.Cols, a.Rows), 4, &result) != nil || result.Channel <= 0 || !a.matches(result.Terminal) {
+		ws.Close(4004, "attach failed")
+		return
+	}
+	timeout.Stop()
+	output, ready := negotiateOutput(a)
+	defer output.close()
+	if wsjson.Write(ctx, ws, ready) != nil {
+		return
+	}
+	ws.SetReadLimit(256 << 10)
+	var pending atomic.Int64
+	channel := result.Channel
+	go func() {
+		defer cancel()
+		defer c.Close()
+		for {
+			typ, b, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			if typ == websocket.MessageBinary {
+				if c.Stream(channel, 0, b) != nil {
+					return
+				}
+				continue
+			}
+			var msg action
+			if len(b) > 1024 || json.Unmarshal(b, &msg) != nil {
+				return
+			}
+			var frame [4]byte
+			switch msg.Op {
+			case "enableOutput":
+				if output == nil || !a.DeferOutput || msg.Output != outputZstd || output.enabled.Swap(true) {
+					return
+				}
+			case "automatic":
+				if c.AutomaticInput(channel, result.Automatic, []byte(msg.Text)) != nil {
+					return
+				}
+			case "credit":
+				if msg.Count <= 0 || pending.Add(-int64(msg.Count)) < 0 {
+					return
+				}
+				binary.LittleEndian.PutUint32(frame[:], uint32(msg.Count))
+				if c.Stream(channel, 1, frame[:]) != nil {
+					return
+				}
+			case "size":
+				if msg.Cols < 2 || msg.Cols > 1024 || msg.Rows < 1 || msg.Rows > 1024 {
+					return
+				}
+				binary.LittleEndian.PutUint16(frame[:], uint16(msg.Cols))
+				binary.LittleEndian.PutUint16(frame[2:], uint16(msg.Rows))
+				if c.Stream(channel, 3, frame[:]) != nil {
+					return
+				}
+			default:
+				return
+			}
+		}
+	}()
+	for {
+		p, err := c.Read()
+		if err != nil {
+			return
+		}
+		if int64(binary.LittleEndian.Uint32(p)) != channel {
+			continue
+		}
+		if p[4] == 2 {
+			ws.Close(4001, "terminal closed")
+			return
+		}
+		if p[4] != 0 || len(p) == 9 {
+			continue
+		}
+		for data := p[9:]; len(data) > 0; {
+			n := min(len(data), outputChunk)
+			// HC credit and the unread cap are always in original bytes.
+			if pending.Add(int64(n)) > 2<<20 {
+				return
+			}
+			if ws.Write(ctx, websocket.MessageBinary, output.pack(data[:n])) != nil {
+				return
+			}
+			data = data[n:]
+		}
+	}
+}

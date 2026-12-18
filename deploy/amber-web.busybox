@@ -1,0 +1,45 @@
+#!/bin/sh
+# BusyBox controller for a single account. Run as the owner of the HC
+# session, with HOME and PATH set explicitly by the host's init script.
+set -eu
+umask 077
+: "${HOME:?set HOME to the HC account home}"
+bin="$HOME/.local/bin/amber-web"
+cfg="$HOME/.config/amber-web/amber-web.toml"
+state="$HOME/.local/state/amber-web"
+pidfile="$state/amber-web.pid"
+cd "$HOME"
+running() {
+    test -s "$pidfile" || return 1
+    pid=$(cat "$pidfile")
+    case "$pid" in ''|0|1|*[!0-9]*) return 1;; esac
+    [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$bin" ]
+}
+start_web() {
+    if running; then echo "Amber Web already running ($pid)"; return; fi
+    test -x "$bin" && test -f "$cfg" || { echo "Install Amber Web and create $cfg first" >&2; exit 1; }
+    "$bin" --config "$cfg" --check-config >/dev/null
+    mkdir -p "$state"
+    start-stop-daemon -S -b -m -p "$pidfile" -x "$bin" -- --config "$cfg"
+    sleep 1
+    running || { echo "Amber Web failed to start" >&2; exit 1; }
+    echo "Amber Web started ($pid)"
+}
+stop_web() {
+    if ! running; then echo "Amber Web is not running"; return; fi
+    start-stop-daemon -K -s TERM -p "$pidfile" -x "$bin"
+    for delay in 1 2 3 4 5 6 7 8; do
+        if ! running; then rm -f "$pidfile"; return; fi
+        sleep 1
+    done
+    echo "Amber Web still running, check before upgrading" >&2
+    exit 1
+}
+case "${1:-}" in
+    start) start_web ;;
+    stop) stop_web ;;
+    restart) stop_web; start_web ;;
+    status) running || { echo 'Amber Web is stopped' >&2; exit 1; }
+            "$bin" --config "$cfg" --status ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac

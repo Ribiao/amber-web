@@ -1,0 +1,101 @@
+package desktop
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestFailClosedWithoutSourceCheck(t *testing.T) {
+	s := server{host: "100.64.0.1:7823"}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "http://"+s.host+"/", nil))
+	if w.Code != 403 {
+		t.Fatal("missing peer check")
+	}
+}
+
+func TestRejectInvalidAttach(t *testing.T) {
+	srv := httptest.NewUnstartedServer(nil)
+	host := srv.Listener.Addr().String()
+	srv.Config.Handler = &server{host: host, allow: func(string) bool { return true }}
+	srv.Start()
+	defer srv.Close()
+	for _, path := range []string{"/attach"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		ws, _, err := websocket.Dial(ctx, "ws://"+host+path, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"http://" + host}}})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		if err = wsjson.Write(ctx, ws, map[string]string{"address": "t1"}); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		_, _, err = ws.Read(ctx)
+		cancel()
+		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSurfaceAndAssets(t *testing.T) {
+	s := server{host: "127.0.0.1:7823", allow: func(string) bool { return true }}
+	for _, path := range []string{"/", "/app.js", "/app.css", "/keys.js", "/keys.css", "/key-editor.js", "/settings.js", "/settings.css", "/images.js", "/file-client.js", "/workspaces.js", "/folders.js", "/folders.css", "/files.js", "/files.css", "/surface", "/surface.js", "/screen.js", "/kitty-layout.js", "/kitty.js", "/ghostty-web.js", "/amber.svg", "/../main.go", "/hc", "/7823.key"} {
+		r := httptest.NewRequest("GET", "http://"+s.host+path, nil)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if path == "/../main.go" || path == "/hc" || path == "/7823.key" {
+			if w.Code != 404 {
+				t.Fatal("unexpected local file access", path)
+			}
+			continue
+		}
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal(path, w.Code)
+		}
+		if path == "/surface" {
+			b := w.Body.String()
+			if !strings.Contains(b, "surface.js") || strings.Index(b, "surface.js") >= strings.Index(b, "screen.js") {
+				t.Fatal("bridge must precede screen")
+			}
+		} else if !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+			t.Fatal("framing allowed")
+		}
+	}
+}
+
+func TestTabProjectionAndIdentity(t *testing.T) {
+	var t1 terminal
+	if err := json.Unmarshal([]byte("{\"address\":\"t1\",\"created_ms\":89,\"labels\":{\"ovis.workspace\":\"dev\",\"ovis.pane\":\"build\",\"private\":\"do-not-send\"},\"argv\":[\"codex\",\"-m\",\"gpt-5.4\",\"do-not-send\"]}"), &t1); err != nil {
+		t.Fatal(err)
+	}
+	view := t1.tab()
+	data, _ := json.Marshal(view)
+	if view.Agent != "codex" || view.Group != "dev" || view.Program != "gpt-5.4" || view.Title != "build" || strings.Contains(string(data), "do-not-send") {
+		t.Fatal(view)
+	}
+	if program("codex", "", []string{"--model", "sk-secret"}) != "codex" {
+		t.Fatal("unsafe model")
+	}
+	a := action{Address: "t1", Created: 89}
+	if !a.matches(t1) {
+		t.Fatal("live tab")
+	}
+	t1.Created++
+	if a.matches(t1) {
+		t.Fatal("reused address")
+	}
+	t1.Created--
+	t1.State = "finished"
+	if a.matches(t1) {
+		t.Fatal("ended tab")
+	}
+}

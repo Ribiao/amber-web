@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src data:; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;position:fixed;inset:0;background:#121619;color:#edece9;display:flex;flex-direction:column;font:14px system-ui;overscroll-behavior:none}
+#term{position:relative;outline:0;caret-color:transparent;touch-action:none;flex:1;min-height:0;margin:4px 5px 0 9px;overflow:hidden}
+#term::after{content:"";position:absolute;right:3px;top:var(--thumb-pos,0%);transform:translateY(calc(0% - var(--thumb-pos,0%)));height:var(--thumb-size,0px);width:3px;border-radius:2px;background:#c5d0d666;pointer-events:none}
+#term canvas{display:block;touch-action:none}
+#term:empty::before{content:"正在加载 Ghostty…";position:absolute;top:44%;width:100%;text-align:center;color:#dbb994}
+[hidden]{display:none!important}
+/* The control strip owns the anchor. Opening a tray never moves a control
+   under the user's thumb or replaces it with a terminal key. */
+#dock{position:absolute;right:9px;top:clamp(58px,var(--anchor,54%),calc(100% - 8px));transform:translate(var(--slide,0px),-100%);width:min(366px,calc(100% - 18px));z-index:2;pointer-events:none;display:flex;justify-content:flex-end;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#dock{--glass:#152029d4;--edge:#bacfdd40;--ink:#e7eef2;--warm:#ffca84;--selected:#ffc07829;--ease:cubic-bezier(.22,.75,.28,1)}
+#tray,#access::before{border:1px solid var(--edge);box-shadow:0 3px 12px #0004;color:var(--ink);background:var(--glass)}
+button{color:inherit;border:0;display:inline-flex;align-items:center;justify-content:center;border-radius:12px;background:#394854b8;height:46px;min-width:0;padding:0 4px;white-space:nowrap;font:500 14px system-ui;touch-action:manipulation}
+button svg{pointer-events:none;flex:none}
+/* Only the shell contracts. The same grip owns the same 48px hit target
+   before, during and after the reveal. Nothing on the PTY grid is resized. */
+#dock nav{width:100%}
+#access{position:relative;height:48px;display:flex;align-items:center;justify-content:flex-end;color:var(--ink)}
+#access::before{content:"";position:absolute;inset:-48px 0 0;border-radius:24px;pointer-events:none}
+#dock[data-below=true] #access::before{inset:0 0 -48px}
+#dock[data-side=left]{left:6px;right:auto}
+#dock[data-side=left] #access{flex-direction:row-reverse}
+#dock[data-side=left] #grip svg{transform:scaleX(-1)}
+#dock[data-moving=true] #access::before{border-color:var(--warm);box-shadow:0 0 0 3px #ffc07824}
+#access button{position:relative;height:46px;flex:1;touch-action:none;color:inherit;background:transparent;border-radius:50%}
+#access button svg{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round;stroke-linecap:round}
+#access button::before{content:"";position:absolute;inset:0;margin:auto;width:min(100% - 4px,36px);height:36px;border-radius:50%;z-index:-1}
+#access button{isolation:isolate;font-size:clamp(11px,3.6vw,14px);font-weight:550}
+#access button:is([aria-pressed=true],[aria-expanded=true]){color:var(--warm)}
+#access button:is([aria-pressed=true],[aria-expanded=true])::before{background:var(--selected)}
+#actions,#main{display:flex;align-items:center;pointer-events:auto;height:48px}
+#actions{flex:1}
+#main{position:absolute;left:0;right:0;bottom:100%}
+#dock[data-below=true] #main{bottom:auto;top:100%}
+#main::after{content:"";position:absolute;bottom:0;left:14px;right:14px;height:1px;background:#d4e7f01c}
+#dock[data-below=true] #main::after{top:0;bottom:auto}
+#access #enter{color:var(--ink)}
+#access button:is(#enter,#back,#ctrl)::after{top:7px;right:6px}
+#access #grip svg{stroke-width:2.2}
+#dock[data-moving=true] #grip::before{background:#ffbf7054}
+#access #grip{flex:0 0 48px;height:48px;color:var(--warm);cursor:grab;pointer-events:auto}
+#grip::before{background:#ffbf701c}
+#grip svg{transform:scaleX(1)}
+#dock[data-parked=true] #access::before{inset:0 0 0 calc(100% - 48px);background:#152029ad}
+#dock[data-parked=true][data-side=left] #access::before{inset:0 calc(100% - 48px) 0 0}
+#dock[data-parked=true][data-side=left] #grip svg{transform:scaleX(1)}
+#dock[data-parked=true][data-side=left] :is(#main,#actions){transform:translateX(-10px);clip-path:inset(0 100% 0 0)}
+#dock[data-parked=true] :is(#main,#actions){visibility:hidden;opacity:0;pointer-events:none;transform:translateX(12px);clip-path:inset(0 0 0 100%)}
+#dock[data-parked=true] #grip svg{transform:scaleX(-1)}
+#dock[data-parked=true][data-direct=true] #grip::before,#dock[data-parked=true][data-mouse=true] #grip::before{box-shadow:inset 0 0 0 1.5px var(--warm)}
+#draft[data-pending=true]::after,#dock[data-parked=true][data-pending=true] #grip::after{content:"";position:absolute;right:5px;top:5px;width:7px;height:7px;background:var(--warm);border-radius:50%;box-shadow:0 0 0 1.5px #17222a}
+#access button:active::before{background:#ffc0784a}
+#access button:focus-visible{outline:1.5px solid var(--warm);outline-offset:-4px}
+#dock:not([data-extra=true]) #tray{display:none}
+#tray{position:absolute;bottom:calc(100% + 54px);right:0;pointer-events:auto;width:100%;max-height:var(--room,340px);border-radius:18px;display:flex;flex-direction:column;padding:8px;gap:7px;overflow-y:auto;overscroll-behavior:contain}
+#dock[data-below=true] #tray{bottom:auto;top:calc(100% + 54px);flex-direction:column-reverse}
+.row{display:flex;align-items:center}
+.row button{flex:1 1 0;padding:0 1px}
+[data-variants]{position:relative}
+[data-variants]::after{content:"";position:absolute;right:6px;top:5px;border:2.5px solid transparent;border-top-color:currentColor;border-right-color:currentColor;opacity:.48}
+#edit,#variants{min-height:0;overflow-y:auto;overscroll-behavior:contain}
+#edit{scrollbar-width:thin}
+.row{gap:4px;margin-top:5px}
+.row button{height:43px;font-size:15px}
+#tools,#variants .row{margin:0}
+#tools button{font-size:13px;height:42px;background:#32404dbd;color:#c7d2db}
+#tools .page[aria-pressed=true]{background:var(--selected);color:var(--warm)}
+#tools #letters,#tools #letters[hidden]+#numbers{margin-left:6px}
+#quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+#quick button{color:#e0e8ee;font-size:14px}
+#quick [data-key=cancel]{color:#ffbba9}
+#variants button{color:#ffce90;font-size:14px;height:46px;touch-action:none}
+#alpha .row:last-child button:nth-last-child(-n+2){font-size:13px;color:#d1dbe3}
+#dock button:active{filter:brightness(1.32)}
+#dock #ctrl[aria-pressed=true],#dock #tools button:not(.page)[aria-pressed=true],#dock #variants [data-picked=true]{background:var(--selected);color:var(--warm);box-shadow:inset 0 0 0 1px #ffca8470}
+
+#dock[data-compact=true] .row button{height:37px}
+#dock[data-short=true] #edit,#dock[data-short=true] #variants{flex:none;overflow:visible}
+#dock[data-short=true] #tray{flex-direction:column;overscroll-behavior:contain}
+#latest,#hint{position:absolute;border-radius:22px;padding:0 14px;max-width:90%;font-size:12px;align-self:center}
+#latest{bottom:90px;background:#49311cf2;color:#ffd3a2;box-shadow:0 3px 10px #0006;z-index:1}
+#hint{z-index:3;top:10px;padding:8px 14px;background:#29343df5;color:#fff;pointer-events:none;text-align:center}
+@media(max-width:370px){#dock{right:5px;width:calc(100% - 10px)}.row{gap:3px}#tray{padding:6px}.row button{font-size:14px}#variants button,#tools button{font-size:12px}}
+@media(prefers-reduced-motion:no-preference){
+  #access::before{transition:inset .20s var(--ease),background-color .20s}
+  #dock[data-moving=true] #access::before{transition:none}
+  #main,#actions{clip-path:inset(0);transition:clip-path .21s var(--ease),opacity .16s,transform .21s var(--ease),visibility 0s}
+  #dock[data-parked=true] :is(#main,#actions){transition-delay:0s,0s,0s,.21s}
+  #grip svg{transition:transform .19s var(--ease)}
+  #tray,#edit,#variants{animation:show .13s ease-out}
+  @keyframes show{from{opacity:.45;transform:translateY(3px)}}
+}
+#kitty-preview{position:fixed;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;color:#edf1f5;background:#0e1216f7}
+#kitty-preview[open]{display:flex;flex-direction:column}
+#kitty-preview header{display:flex;align-items:center;padding:5px 9px;gap:4px;background:#1c2329}
+#kitty-preview span{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;color:#b5bdc4;font-variant-numeric:tabular-nums}
+#kitty-preview button{min-width:40px;height:40px;background:transparent;font-size:15px}
+#kitty-preview button:hover{background:#ffffff20}
+#kitty-preview div{display:flex;overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;touch-action:pan-x pan-y}
+#kitty-preview canvas{display:block;margin:auto;flex:none;max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in;image-rendering:auto}
+html:not(.touch) :is(#direct,#mouse){display:none}
+html:not(.touch) #access button{cursor:pointer}
+html:not(.touch) #access #grip{cursor:grab}
+html:not(.touch) #dock[data-moving=true] #grip{cursor:grabbing}
+html:not(.touch) #access button:hover::before{background:#ffffff17}
+html:not(.touch) #dock[data-parked=true]:not([data-moving=true]) #access:not(:hover){opacity:.68}
+html:not(.touch) #dock[data-parked=true] #grip::before{box-shadow:none}
+html:not(.touch) #dock #access button[aria-pressed=true]{color:var(--warm)}
+html:not(.touch) #term{margin:10px 6px 6px 16px}
+</style>
+</head>
+<body>
+<script src="surface.js"></script>
+<div id="term"></div>
+<button id="latest" hidden></button><div id="hint" hidden></div>
+<div id="dock" data-parked="true">
+<nav aria-label="终端工具栏">
+<div id="access">
+<span id="main" inert>
+<button data-variants="" data-key="esc">Esc</button>
+<button data-variants="" data-key="tab">Tab</button>
+<button data-variants="" id="ctrl" aria-label="Ctrl 组合键" aria-pressed="false">Ctrl</button>
+<button class="arrow" data-key="left" aria-label="向左"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
+<button class="arrow" data-key="up" aria-label="向上"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
+<button class="arrow" data-key="down" aria-label="向下"><svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
+<button class="arrow" data-key="right" aria-label="向右"><svg viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+</span>
+<span id="actions" inert>
+<button id="draft" aria-label="输入草稿与附件"><svg viewBox="0 0 24 24"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4 8.2-8.2a2.12 2.12 0 0 1 3 3L13 14z"/></svg></button>
+<button id="mouse" aria-label="鼠标点击" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg></button>
+<button id="direct" aria-label="打开直输键盘" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="3"/><path d="M5.8 9h.1M9.9 9h.1M14 9h.1M18.1 9h.1M5.8 12.3h.1M9.9 12.3h.1M14 12.3h.1M18.1 12.3h.1M8.5 15.6h7"/></svg></button>
+<button id="back" data-key="back" aria-label="退格"><svg width="22" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h12q2 0 2 2v12q0 2-2 2H9L1 10Z"/><path d="m11 7 6 6m0-6-6 6"/></svg></button>
+<button data-variants="" id="enter" data-key="enter" aria-label="终端回车"><svg width="24" height="22" viewBox="0 0 24 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v8a2 2 0 0 1-2 2H3m5-5-5 5 5 5"/></svg></button>
+<button id="layer" aria-label="更多组合键" aria-expanded="false" aria-controls="edit"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></button>
+</span>
+<button id="grip" aria-label="展开终端工具栏，长按移动" aria-expanded="false" aria-controls="actions main"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+</div>
+</nav>
+<section id="tray" aria-label="终端快捷键">
+<section id="variants" aria-label="按键变体" hidden><div class="row" id="choices"></div></section>
+<section id="edit" aria-label="组合键" hidden>
+<div class="row" id="tools">
+<button id="alt" aria-pressed="false">Alt</button>
+<button id="shift" aria-pressed="false">Shift</button>
+<button id="letters" class="page" aria-pressed="true">ABC</button>
+<button id="numbers" class="page" aria-pressed="false">123</button>
+<button id="functions" class="page" aria-pressed="false">Fn</button>
+<button id="shortcuts" class="page" aria-pressed="false">快捷</button>
+</div>
+<div id="alpha">
+<div class="row"><button data-key="KeyQ">Q</button><button data-key="KeyW">W</button><button data-key="KeyE">E</button><button data-key="KeyR">R</button><button data-key="KeyT">T</button><button data-key="KeyY">Y</button><button data-key="KeyU">U</button><button data-key="KeyI">I</button><button data-key="KeyO">O</button><button data-key="KeyP">P</button></div>
+<div class="row"><button data-key="KeyA">A</button><button data-key="KeyS">S</button><button data-key="KeyD">D</button><button data-key="KeyF">F</button><button data-key="KeyG">G</button><button data-key="KeyH">H</button><button data-key="KeyJ">J</button><button data-key="KeyK">K</button><button data-key="KeyL">L</button></div>
+<div class="row"><button data-key="KeyZ">Z</button><button data-key="KeyX">X</button><button data-key="KeyC">C</button><button data-key="KeyV">V</button><button data-key="KeyB">B</button><button data-key="KeyN">N</button><button data-key="KeyM">M</button><button data-key="Space">空格</button><button data-key="del">Del</button></div>
+</div>
+<div id="symbols" hidden>
+<div class="row"><button data-key="Digit1">1</button><button data-key="Digit2">2</button><button data-key="Digit3">3</button><button data-key="Digit4">4</button><button data-key="Digit5">5</button><button data-key="Digit6">6</button><button data-key="Digit7">7</button><button data-key="Digit8">8</button><button data-key="Digit9">9</button><button data-key="Digit0">0</button></div>
+<div class="row"><button data-key="Backquote">`</button><button data-key="Minus">-</button><button data-key="Equal">=</button><button data-key="BracketLeft">[</button><button data-key="BracketRight">]</button><button data-key="Backslash">\</button></div>
+<div class="row"><button data-key="Semicolon">;</button><button data-key="Quote">&#x27;</button><button data-key="Comma">,</button><button data-key="Period">.</button><button data-key="Slash">/</button></div>
+</div>
+<div id="navigation" hidden>
+<div class="row"><button data-key="Home">Home</button><button data-key="End">End</button><button data-key="PgUp">PgUp</button><button data-key="PgDn">PgDn</button><button data-key="Ins">Ins</button><button data-key="Delete">Delete</button></div>
+<div class="row"><button data-key="F1">F1</button><button data-key="F2">F2</button><button data-key="F3">F3</button><button data-key="F4">F4</button><button data-key="F5">F5</button><button data-key="F6">F6</button></div>
+<div class="row"><button data-key="F7">F7</button><button data-key="F8">F8</button><button data-key="F9">F9</button><button data-key="F10">F10</button><button data-key="F11">F11</button><button data-key="F12">F12</button></div>
+</div>
+<div id="quick" class="row" hidden>
+<button data-key="cancel" aria-label="中断 Ctrl C">⌃C</button>
+<button data-key="reverse" aria-label="Shift Tab">⇧Tab</button>
+<button data-key="home" aria-label="行首 Ctrl A">⌃A</button>
+<button data-key="end" aria-label="行尾 Ctrl E">⌃E</button>
+<button data-key="word" aria-label="删除前一词 Ctrl W">⌃W</button>
+<button data-key="line" aria-label="删除至行首 Ctrl U">⌃U</button>
+<button data-key="clear" aria-label="清屏 Ctrl L">⌃L</button>
+<button data-key="eof" aria-label="Ctrl D">⌃D</button>
+</div>
+</section>
+</section>
+</div>
+<script src="ghostty-web.js"></script><script src="kitty-layout.js"></script><script src="kitty.js"></script><script src="screen.js"></script>
+</body></html>
