@@ -4,6 +4,7 @@ package desktop
 import (
 	"amber/internal/meshnet"
 	"amber/internal/projectfs"
+	"amber/internal/update"
 	"amber/internal/workspacefs"
 	"context"
 	"errors"
@@ -59,15 +60,33 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/files", "/upload", "/download", "/pdf":
-		s.files(w, r)
-		return
-	case "/api", "/events", "/attach", "/workspace/directories", "/workspace/files":
+	case "/updates", "/api", "/events", "/attach", "/workspace/directories", "/workspace/files":
 		if r.Header.Get("Origin") != "http://"+host {
 			http.Error(w, "invalid origin", 403)
 			return
 		}
+		if r.URL.Path == "/updates" {
+			if s.updates == nil {
+				http.NotFound(w, r)
+			} else {
+				s.updates.ServeHTTP(w, r)
+			}
+			return
+		}
+		fallthrough
+	case "/files", "/upload", "/download", "/pdf":
+		if s.updates != nil {
+			done, ok := s.updates.Begin(r.URL.Path == "/events" || r.URL.Path == "/attach")
+			if !ok {
+				w.Header().Set("Retry-After", "2")
+				http.Error(w, "服务升级中，请稍后重试", http.StatusServiceUnavailable)
+				return
+			}
+			defer done()
+		}
 		switch r.URL.Path {
+		case "/files", "/upload", "/download", "/pdf":
+			s.files(w, r)
 		case "/workspace/files":
 			s.bindProject(w, r)
 		case "/workspace/directories":
@@ -91,6 +110,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 const loopback = "127.0.0.1"
+
+// Both HTTP origins use the same installation policy and transaction.
+func Updates(ctx context.Context, config string) *update.Manager {
+	return update.New(ctx, releaseVersion, config, hold)
+}
 
 // A host may not route its own NetBird IP back through the tunnel.
 // This empty file only signals readiness. It carries no browser credentials.
@@ -162,6 +186,7 @@ func localConfig(bin, session string, port int) (*server, string, error) {
 type Listener struct {
 	HC, Session, Peer, Releases string
 	Port                        int
+	Updates                     *update.Manager
 }
 
 func (o Listener) Local(ctx context.Context) (func() error, error) {
@@ -202,7 +227,12 @@ func (o Listener) bind(ctx context.Context, network *meshnet.Network) (func() er
 	if err != nil {
 		return nil, err
 	}
-	return serveOn(ctx, s, lock, listener)
+	s.updates = o.Updates
+	start, err := serveOn(ctx, s, lock, listener)
+	if err == nil && s.updates != nil {
+		s.updates.Ready()
+	}
+	return start, err
 }
 
 // Listen preserves the legacy Agent's explicit opt-in NetBird listener.

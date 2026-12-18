@@ -7,6 +7,7 @@
 | 要调整的行为 | 实现位置 |
 | --- | --- |
 | 关于与构建信息 | `ui/settings.js` 按需读取同源的 `/version.json`。`tunnel/internal/desktop/version.go` 提供可公开的字段，和部署状态分开 |
+| 服务端更新 | `ui/updates.js` 通过同源 `POST /updates` 检查进度、确认安装、切换自动升级。两个监听入口共享 `tunnel/internal/update` 中同一份状态 |
 | 设置面板、搜索、主题和保存 | `ui/settings.js`、`ui/settings.css`、`ui/index.html`。与终端共用的主题变量在 `ui/app.css` |
 | 按键编辑与执行 | `ui/key-editor.js` 编辑设置草稿，`ui/keys.js` 只在正常操作时派发按键和附件 |
 | 工作区改名、目录绑定、新终端默认路径 | `ui/workspaces.js` 保存本地分组和目录，启动时使用 HC 现有的 cwd 字段 |
@@ -47,6 +48,10 @@
 ## 测试
 
 在项目根目录执行 `node --test web-terminal/*.test.mjs`。浏览器用例需要 Node 能加载 Playwright，可通过 BROWSER_PATH 指定 Chromium 或 Edge。
+
+- `node web-terminal/updates-check.cjs` 在四种视口验证升级确认、取消下载、传输冲突、断线恢复以及另一台设备触发的升级。请求由本地测试模拟。
+- `python3 deploy/check-updates.py` 在 macOS 或 Linux 的临时目录里编译四个测试版本，使用独立 HC 会话和本机发布源，测试损坏包、升级、启动失败回退与空闲时自动安装。需要安装 HC 和本机打包工具。仅测试构建会把空闲期缩短至 2 秒。
+- 在 `tunnel` 目录执行 `go test -race ./internal/update` 测试版本选择、校验、断点续传、并发与策略。设置 `AMBER_TEST_RELEASES=1` 后会通过 GitHub 下载并校验四个正式包，只解压到测试目录。
 
 - `node web-terminal/batch-bench.cjs "dist/web/Amber Web.app"` 在 Mac 上创建临时 HC 会话，使用独立回环端口和 Python 3 输出固定的日志及同步重绘。可顺次传入旧版和新版两个 .app 路径交替比较。默认开启 Zstd，每组五轮，可用 `AMBER_ROUNDS` 指定轮数。`--mobile` 模拟手机视口和 CPU 降速 4 倍，`--echo` 在输出开始约 75 毫秒后输入额外按键，`--plain` 改为直传。每轮都检查 SHA-256、流控字节数和最终画面像素。
 - 用 `node web-terminal/batch-bench.cjs --keys "旧版.app" "dist/web/Amber Web.app"` 测单键回显。每版统计按键到画布绘出对应 PTY 字形、收到回包以及绘制阶段的分位数。可配合 `--plain` 或 `--mobile`。`--keys` 与 `--echo` 互斥。`AMBER_KEY_PACE` 设置按键基本间隔，默认 30 毫秒，每次另加 0 至 12 毫秒。`AMBER_KEY_HOLD` 指定按住时长，默认 0，不能超过基本间隔。见[测试结果](../design/web/README.md#080-按键回显)。

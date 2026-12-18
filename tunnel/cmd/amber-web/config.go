@@ -3,6 +3,7 @@ package main
 import (
 	"amber/hc"
 	"amber/internal/meshnet"
+	"amber/internal/update"
 	_ "embed"
 	"errors"
 	"flag"
@@ -48,6 +49,7 @@ type config struct {
 
 type options struct {
 	config
+	updates       *update.Manager
 	path          string
 	local, remote bool
 	pinned        string

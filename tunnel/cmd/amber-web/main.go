@@ -5,6 +5,7 @@ import (
 	"amber/internal/desktop"
 	"amber/internal/localcore"
 	"amber/internal/meshnet"
+	"amber/internal/update"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,11 @@ import (
 )
 
 func main() {
+	boot := update.TakeBootToken()
 	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+		if recoverErr := update.RollbackBoot(boot); recoverErr != nil {
+			log.Print(recoverErr)
+		}
 		log.Fatal(err)
 	}
 }
@@ -74,6 +79,7 @@ func run(args []string) error {
 			return err
 		}
 	}
+	o.updates = desktop.Updates(ctx, o.path)
 	return serve(ctx, o)
 }
 
@@ -129,7 +135,7 @@ func (o options) checkIP(ip string) error {
 	return nil
 }
 func (o options) listener() desktop.Listener {
-	return desktop.Listener{HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases}
+	return desktop.Listener{HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases, Updates: o.updates}
 }
 
 func serve(parent context.Context, o options) error {

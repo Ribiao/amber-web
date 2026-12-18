@@ -107,11 +107,15 @@ window.amberSettings=(()=>{
   }
   notify.onchange=()=>{draft.alerts.enabled=notify.checked;showAlerts()};
 
-  // Fetch once per visit to About, never on workspace startup or a timer.
+  // Read local version metadata only while visiting About.
   // Send only allowlisted build identifiers to the clipboard.
   let versionRequest,versionText='',copyText='',copyReset;
   const copyBuild=get('copyVersion'),retryBuild=get('retryVersion');
   const loadedAssets=new URL(rendererURL,location.href).searchParams.get('v');
+  const updates=createUpdatePanel({
+    reread:readVersion,
+    canRefresh:()=>!tabs.some(tab=>tab.classList.contains('dirty'))
+  });
   function clearVersion(){
     versionRequest?.abort();versionRequest=null;
     clearTimeout(copyReset);versionText=copyText='';
@@ -140,8 +144,7 @@ window.amberSettings=(()=>{
       set('aboutBuild',build);
       get('commitRow').hidden=!commit;set('aboutCommit',commit);
       const changed=!!loadedAssets&&loadedAssets!==assets;
-      set('aboutUpdate',changed?'服务端已有新版界面。保存设置后刷新网页即可使用。':'由管理员部署更新。服务升级后，刷新网页即可使用。');
-      get('aboutUpdate').classList.toggle('changed',changed);
+      updates.versionChanged(changed);
       get('buildRow').hidden=false;
       copyText='Amber Web '+version+' (build '+build+') · '+platform+' '+cpu+(commit?' · '+commit:'');
       copyBuild.disabled=false;
@@ -199,7 +202,8 @@ window.amberSettings=(()=>{
     ['notifyRow','任务通知','提醒 权限 消息'],
     ['alertTypes','通知类型',Object.values(notificationLabels).join(' ')],
     ['versionRow','Amber Web 版本','关于 复制 版本号 version about'],
-    ['versionRow','服务端平台与构建编号','部署 更新 提交 build commit'],
+    ['versionRow','服务端平台与构建编号','部署 提交 build commit'],
+    ['updateRow','检查更新与自动升级','服务端 手动升级 版本 GitHub update upgrade'],
     ['privacyRow','数据存储','隐私 工作区 快捷回复 截图'],
     ['licenseRow','终端组件许可','开源 协议 Ghostty Zstandard MIT BSD license']
   ];
@@ -214,6 +218,7 @@ window.amberSettings=(()=>{
     const query=search.value.trim().toLowerCase();
     get('clearPrefSearch').hidden=!search.value;
     if(!query)return activate(page);
+    updates.close();
     if(results.hidden)positions.set(page,content.scrollTop);
     for(const panel of panels)panel.hidden=true;
     results.hidden=false;
@@ -248,6 +253,7 @@ window.amberSettings=(()=>{
       panels[i].hidden=i!==index;
     });
     set('prefSection',tabs[index].textContent);
+    set('prefStorage',page==='about'?'升级设置由服务器保存':'偏好保存在此浏览器');
     const reset=get('defaultSize');
     reset.hidden=page==='about';
     if(!reset.hidden){
@@ -258,6 +264,7 @@ window.amberSettings=(()=>{
     }
     set('applyPrefs',readOnly()?'完成':'保存');
     if(enteringAbout)readVersion();
+    if(page==='about')updates.open();else updates.close();
     content.scrollTop=positions.get(page)||0;
     if(target){
       const row=get(target);
@@ -329,6 +336,7 @@ window.amberSettings=(()=>{
     return {enabled:!!source.notify,types:Object.fromEntries(Object.keys(notificationLabels).map(k=>[k,source.alertTypes?.[k]!==false]))};
   }
   dialog.oncancel=e=>{
+    if(updates.cancelConfirm()){e.preventDefault();return}
     if(dialog.classList.contains('searching')||search.value){
       e.preventDefault();get('clearPrefSearch').click();
     }
@@ -421,9 +429,10 @@ window.amberSettings=(()=>{
   get('cancelPrefs').onclick=()=>dialog.close();
   dialog.onclose=()=>{
     if(dialog.open)return;
+    updates.close();
     clearVersion();
     for(const item of get('licenseRow').querySelectorAll('details[open]'))item.open=false;
     busy(false);initial=null;draft=null;focus();
   };
-  return {open};
+  return {open,connected:updates.connected};
 })();

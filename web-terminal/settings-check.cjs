@@ -20,6 +20,7 @@ async function check(browser,mode,width,height,touch){
   await page.route('http://localhost/**',route=>{
     const file=new URL(route.request().url()).pathname.slice(1)||'index.html';
     if(file==='api')return route.fulfill({json:mock});
+    if(file==='updates')return route.fulfill({json:{phase:'idle',current:release.version,auto:false}});
     if(file==='version.json'){
       versionRequests++;
       return failVersion?route.fulfill({status:503}):route.fulfill({json:release});

@@ -242,7 +242,29 @@
 #aboutPanel :is(small,code,#aboutBuild,#aboutPlatform){user-select:text;-webkit-user-select:text}
 #aboutPanel code{font:12.5px ui-monospace,monospace;overflow-wrap:anywhere}
 #buildRow .prefRow>:last-child{font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
-#aboutUpdate.changed{color:var(--amber)}
+#updateRow .prefLabel,#updateRow .prefLabel>span{min-width:0;overflow-wrap:anywhere}
+#updateRow .prefLabel>svg{flex:none}
+#updateRow[data-phase="downloading"]>.prefRow:first-child .prefLabel>svg{color:var(--amber)}
+#preferences #updateRow .prefRow{min-height:58px;padding-block:10px}
+#preferences #updateAction,#preferences #confirmUpdate button{
+  flex:none;min-height:35px;font-size:13px;padding:6px 13px;border-radius:10px;white-space:nowrap
+}
+#preferences #updateAction:not(.primary){border:1px solid var(--stroke)}
+#preferences #updateAction:not(.primary):hover:not(:disabled){background:var(--active)}
+#updateRow[data-phase="available"] #updateTitle,#updateRow[data-phase="updated"] #updateTitle{color:var(--amber)}
+#updateRow[data-phase="error"] #updateNote,#updateRow[data-phase="rollback"] #updateNote{color:var(--red)}
+#preferences #updateProgress{
+  display:block;border:0;margin:0 var(--inset) 10px;width:calc(100% - 2 * var(--inset));
+  height:4px;accent-color:var(--accent);border-radius:5px;overflow:hidden
+}
+#updateProgress::-webkit-progress-bar{background:var(--line)}
+#updateProgress::-webkit-progress-value{background:var(--accent)}
+#updateDetail{font-variant-numeric:tabular-nums}
+#preferences #confirmUpdate{background:var(--side);padding-block:13px}
+#preferences #confirmUpdate h3{margin:0 0 5px}
+#releaseNotes{color:var(--amber);white-space:nowrap;text-underline-offset:3px}
+#confirmUpdate>div{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+#updateNote{overflow-wrap:anywhere}
 #preferences #privacyRow h3{margin-bottom:5px}
 #preferences #licenseRow>h3{font-size:13px;color:var(--muted);margin:2px 2px 8px}
 #licenseRow summary{list-style:none;cursor:pointer;outline-offset:-3px}
@@ -261,7 +283,6 @@
   #versionRow{padding:0 2px}
   #preferences :is(#buildRow,#licenseRow) .prefRow{min-height:40px;padding-block:8px}
   #preferences #privacyRow .prefBlock{padding-block:11px}
-  #aboutUpdate{padding-block:8px}
 }
 /* The same controls become a one-column sheet with fixed tabs. No
    side drawer and no second modal, even on a short landscape screen. */
@@ -301,6 +322,7 @@
   #prefNav .dirty::after{position:absolute;top:6px;right:7px;width:5px;height:5px}
   .prefFoot{padding:9px var(--pad) 9px calc(var(--pad) - 6px);min-height:0;gap:6px}
   #preferences #applyPrefs{min-height:42px;min-width:86px}
+  #preferences #updateAction,#preferences #confirmUpdate button{min-height:42px}
   #prefContent{padding:16px var(--pad);scroll-padding:12px}
   #prefContent>section{gap:14px}
   #preferences .prefBlock{padding:13px var(--inset) 15px}
@@ -372,12 +394,12 @@
 @media(max-height:470px) and (min-width:650px){
   #prefContent>#aboutPanel:not([hidden]){
     display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;
-    grid-template-areas:"version privacy" "build licenses";align-items:start
+    grid-template-areas:"version privacy" "updates licenses" "build licenses";align-items:start
   }
   #versionRow{grid-area:version;align-self:center}
   #copyVersion span{display:none}
   #buildRow{grid-area:build}
-  #aboutUpdate{padding-block:8px}
+  #updateRow{grid-area:updates}
   #privacyRow{grid-area:privacy}
   #preferences #privacyRow .prefBlock{padding-block:8px}
   #licenseRow{grid-area:licenses}

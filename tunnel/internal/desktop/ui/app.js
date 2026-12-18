@@ -671,6 +671,7 @@ function notifyTask(address,kind){
 function watch() {
   if(leaving||!loaded)return;
   const ws=events=socket('events');
+  ws.onopen=()=>{if(ws===events)window.amberSettings?.connected?.()};
   ws.onmessage=e=>{
     if(ws!==events)return;
     const [address,kind]=JSON.parse(e.data);

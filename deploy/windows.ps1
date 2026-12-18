@@ -5,7 +5,9 @@ param(
     [Parameter(Position=0)]
     [ValidateSet('Install','Start','Stop','Restart','Status','Rollback','EnableStartup','DisableStartup')]
     [string]$Action='Status',
-    [switch]$StartAtLogon
+    [switch]$StartAtLogon,
+    [ValidatePattern('^[a-fA-F0-9]{64}$')]
+    [string]$ExpectedActive
 )
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -137,6 +139,9 @@ if (!(Test-Path -LiteralPath $app -PathType Container)) { throw 'Amber Web is no
 $lease=[IO.File]::Open((Join-Path $app 'manager.lock'),'OpenOrCreate','ReadWrite','None')
 try {
     $current=Read-Version $active
+    if ($ExpectedActive -and ($Action -ne 'Install' -or $current -ne $ExpectedActive)) {
+        throw 'The active Amber Web version changed before this upgrade.'
+    }
     if ($Action -eq 'Install') {
         $next=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
         $out=Join-Path $binRoot $next

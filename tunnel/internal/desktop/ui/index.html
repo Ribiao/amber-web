@@ -95,7 +95,7 @@
     <button id="alertsPrefs" role="tab" aria-controls="alertsPanel" data-icon="bell">通知</button>
     <button id="aboutPrefs" role="tab" aria-controls="aboutPanel" data-icon="info">关于</button>
   </div>
-  <div class="prefDevice" data-icon="monitor">设置保存在此浏览器</div>
+  <div class="prefDevice" data-icon="monitor"><span id="prefStorage">偏好保存在此浏览器</span></div>
   <div class="prefTop">
     <h2 id="prefSection"></h2>
     <button id="cancelPrefs" title="关闭，不保存" data-icon="close"></button>
@@ -215,11 +215,30 @@
         <button id="copyVersion" data-icon="copy" title="复制版本信息" disabled><span>复制版本信息</span></button>
         <button id="retryVersion" data-icon="refresh" hidden>重试</button>
       </div>
+      <div class="prefCard" id="updateRow">
+        <div class="prefRow">
+          <span class="prefLabel" data-icon="refresh"><span><span id="updateTitle" role="status">服务端更新</span><small id="updateDetail">GitHub 正式版</small></span></span>
+          <button type="button" id="updateAction" disabled>检查更新</button>
+        </div>
+        <progress id="updateProgress" aria-label="安装包下载进度" hidden></progress>
+        <div class="prefNote" id="updateNote" role="status" hidden></div>
+        <div id="confirmUpdate" class="prefBlock" role="group" aria-labelledby="updateTarget" hidden>
+          <h3 id="updateTarget"></h3>
+          <small>所有网页会短暂断开，HC 终端会继续运行。<a id="releaseNotes" target="_blank" rel="noopener noreferrer">查看发布说明</a></small>
+          <div>
+            <button type="button" id="cancelUpdate">取消</button>
+            <button type="button" id="applyUpdate" class="primary">确认升级</button>
+          </div>
+        </div>
+        <label class="prefRow" for="autoUpdate">
+          <span class="prefLabel" data-icon="download"><span>自动升级<small>开启后服务器每天检查。所有网页断开且无传输 10 分钟后安装。</small></span></span>
+          <input type="checkbox" role="switch" id="autoUpdate" aria-label="自动升级" disabled>
+        </label>
+      </div>
       <div class="prefCard" id="buildRow" hidden>
         <div class="prefRow"><span class="prefLabel" data-icon="monitor">服务端平台</span><span id="aboutPlatform"></span></div>
         <div class="prefRow"><span class="prefLabel" data-icon="package">构建编号</span><span id="aboutBuild"></span></div>
         <div class="prefRow" id="commitRow" hidden><span class="prefLabel" data-icon="shell">提交版本</span><code id="aboutCommit"></code></div>
-        <div class="prefNote" id="aboutUpdate"></div>
       </div>
       <div class="prefCard" id="privacyRow">
         <div class="prefBlock">
@@ -349,7 +368,7 @@
 <script src="terminal-stream.js"></script><script src="terminal-batch.js"></script>
 <script src="app.js"></script>
 <script src="folders.js"></script><script src="keys.js"></script>
-<script src="key-editor.js"></script><script src="settings.js"></script>
+<script src="key-editor.js"></script><script src="updates.js"></script><script src="settings.js"></script>
 <script src="images.js"></script><script src="files.js"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 # Amber Web 部署与回滚
 
-适用于 Amber Web 0.9.0。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
+适用于 Amber Web 0.10.0 的部署方式。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
 
 ## 交给部署工具或 AI 的步骤
 
@@ -58,7 +58,7 @@ Windows、macOS 和 Linux 打包脚本共用 [构建参数](../tunnel/cmd/amber-
 以下示例在 CI 中用发布标签、统一构建编号和提交 ID 替换示例值。打包不涉及网络凭据或目标机 TOML。macOS 包从实际编译出的程序生成 Info.plist。Linux 包清除归档者、组和扩展属性，使用压缩后的最终文件生成校验值。
 
 ```sh
-export AMBER_VERSION=v0.9.0 AMBER_BUILD=34
+export AMBER_VERSION=v0.10.0 AMBER_BUILD=35
 export AMBER_COMMIT="$(git rev-parse --verify HEAD)"
 
 # 生成 Windows x64 发布包，打包脚本需要 Python 3
@@ -75,7 +75,35 @@ deploy/build-linux.sh "$PWD/out/linux"
 
 程序支持 `--version` 和 `--version-json`，无需 HC、NetBird 或配置文件即可核对安装包。部署后打开「设置 → 关于」，或从该机执行 `curl --noproxy '*' -fsS http://127.0.0.1:1469/version.json`，端口以实际配置为准。JSON 包含 `version`、`build`、可选 `commit`、`os`、`arch` 和前端资源标识 `assets`。同一组源码的前端标识可跨架构核对，服务端改动仍需核对版本与构建编号。
 
-目前由管理员选择并部署安装包。浏览器仅查询正在访问的服务，未配置发布源、定时检查或自动安装。
+为更新客户端准备发布时，将四个最终压缩包放进同一目录，生成文件名为 `SHA256SUMS` 的汇总清单。不要把目录名、构建机路径或旧版本包写入清单。例如在这个目录执行以下命令。
+
+```sh
+shasum -a 256 amber-web-darwin-arm64.zip amber-web-windows-amd64.zip \
+  amber-web-linux-amd64.tar.gz amber-web-linux-arm64.tar.gz > SHA256SUMS
+shasum -a 256 -c SHA256SUMS
+```
+
+先把四个压缩包和清单上传到同一份 GitHub Release 草稿中，确认文件都已上传，再发布为最新正式版。标签使用 `v主版本.次版本.修订号`，必须和包内版本一致。客户端只接受更高的三段数字版本，单独增加构建号或重新上传相同版本不会触发安装。发布后可在 `tunnel` 下执行 `AMBER_TEST_RELEASES=1 go test -count=1 -run '^TestLivePackages$' -v ./internal/update` 验收。
+
+## 在网页中升级
+
+**从 0.9.0 迁移需要手动安装一次。** 按本页对应平台的步骤安装含更新组件的版本并刷新网页。只有按下表部署的实例能够自助安装。源码运行、临时目录中的程序和同一安装的其他实例仍可检查版本，无法替换正在使用的程序。
+
+| 平台 | 托管位置 | 切换和回退 |
+| --- | --- | --- |
+| Windows x64 | 运行解压目录中的 `windows.ps1 Install`，安装在当前用户的 `%LOCALAPPDATA%\Programs\AmberWeb` | 沿用普通用户管理脚本并核对当前版本。新服务启动检查失败时重新启动原版，支持 `Rollback` |
+| macOS Apple 芯片 | `~/Applications/Amber Web.app` | 检查应用签名和标识，原子交换整个应用，旧版保留在 `~/Applications/.amber-web-update/previous.app` |
+| Linux x64 / ARM64 | `~/.local/bin/amber-web` | 在支持 `RENAME_EXCHANGE` 的文件系统上原子交换二进制，保留 `~/.local/bin/.amber-web-update/previous`。保留本机 systemd 单元或 BusyBox 启动脚本 |
+
+在「设置 → 关于」点「检查更新」，选择新版并确认。操作权限与控制终端相同。一次只处理一个更新，安装时不打断正在进行的文件传输。下载由服务器执行，关掉网页不会取消已确认的升级。网络中断时自动重试，下载中断后保留按摘要标识的部分文件。若服务器不支持续传，就从头下载。
+
+**自动升级默认关闭。** 开关按安装位置立即保存，所有浏览器和两个监听入口共享。开启后每天检查一次，所有网页连接断开且连续 10 分钟无文件传输、工作区操作时才安装。切换前会再次确认空闲。关闭自动升级会取消正在进行的自动下载，不会取消主动确认的手动升级。
+
+网络重试耗尽或 GitHub 限流时，开启了自动升级的服务器会在一小时后重新检查。安装包校验失败或新版启动回退后，暂停自动安装该包，可以手动重试。更新状态保存在上述回退目录的 `state.json` 中，Windows 使用安装目录下的 `updates\state.json`。不改动 TOML、HC、NetBird 或浏览器偏好。
+
+发布源固定为 [Weakcat/amber-web 最新正式版](https://github.com/Weakcat/amber-web/releases/latest)。服务器需能通过 HTTPS 访问 GitHub API、发布页和下载节点。客户端核对 GitHub 资产摘要、清单中的 SHA-256、解压目录、平台、程序版本和配置。清单和摘要来自同一发布源，信任边界包括该仓库的发布权限。请保护发布账号及 CI 凭据，尤其是运行在高权限账号下的设备。
+
+macOS 和 Linux 在原进程中切换版本，保留服务管理器跟踪的进程号。如果新程序报告首次启动失败，会检查旧程序摘要并尝试恢复。若进程被系统直接终止或断电，先手动查看当前版本和日志，再按平台步骤使用保留副本恢复。网页更新不替换 HC，重新连接后可以继续使用原终端。
 
 ## Windows
 

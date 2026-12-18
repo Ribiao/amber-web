@@ -3,6 +3,7 @@ package desktop
 import (
 	"amber/hc"
 	"amber/internal/projectfs"
+	"amber/internal/update"
 	"amber/internal/workspacefs"
 	"context"
 	"encoding/binary"
@@ -25,6 +26,7 @@ type server struct {
 	folders                         workspacefs.Browser
 	projects                        *projectfs.Registry
 	control                         control
+	updates                         *update.Manager
 	events                          eventHub
 }
 type action struct {
