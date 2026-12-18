@@ -47,6 +47,13 @@
 
 ## 测试
 
+CI 使用 Node 24。在项目根目录执行以下命令可安装锁定的 Playwright 及其 Chromium。部署目录里的迁移测试也使用这份依赖。无需把 Node 或浏览器打包到服务端。
+
+```sh
+(cd web-terminal && npm ci --ignore-scripts && ./node_modules/.bin/playwright install chromium)
+export NODE_PATH="$PWD/web-terminal/node_modules"
+```
+
 在项目根目录执行 `node --test web-terminal/*.test.mjs`。浏览器用例需要 Node 能加载 Playwright，可通过 BROWSER_PATH 指定 Chromium 或 Edge。
 
 - `node web-terminal/updates-check.cjs` 在四种视口验证升级确认、取消下载、传输冲突、断线恢复以及另一台设备触发的升级。请求由本地测试模拟。

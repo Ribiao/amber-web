@@ -1,0 +1,152 @@
+name: Release
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'Rehearse release (no publication)' || format('Release {0}', github.ref_name) }}
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Validate version and source
+    if: >-
+      github.repository == 'Weakcat/amber-web' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && github.ref_type == 'tag' &&
+        github.event.created && !github.event.deleted && !github.event.forced))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/ci/release.py plan
+
+  verify:
+    name: Verify
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+      build: ${{ needs.plan.outputs.build }}
+
+  candidate:
+    name: Verify artifact before approval
+    needs: [plan, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          merge-multiple: true
+          path: out
+          digest-mismatch: error
+      - name: Inspect the exact CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ needs.verify.outputs.artifact-digest }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          python3 deploy/ci/release.py verify
+          {
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo '### Rehearsal only · No publication'
+            else
+              echo '### Awaiting production approval'
+            fi
+            echo "Amber Web $VERSION · build $BUILD · $GITHUB_SHA"
+            echo
+            echo "[Download verified packages]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts/$ARTIFACT_ID)"
+            echo '```'
+            cat out/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish approved release
+    needs: [verify, candidate]
+    if: >-
+      github.repository == 'Weakcat/amber-web' && github.event_name == 'push' &&
+      github.ref_type == 'tag' && github.event.created && !github.event.deleted && !github.event.forced
+    environment: production
+    concurrency:
+      group: amber-web-production
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      ARTIFACT_ID: ${{ needs.verify.outputs.artifact-id }}
+      ARTIFACT_DIGEST: ${{ needs.verify.outputs.artifact-digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact-id }}
+          merge-multiple: true
+          path: out
+          digest-mismatch: error
+      - name: Recheck tag, approval and CI artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/ci/release.py authorize
+      - name: Attest packages and checksum manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'out/*'
+          create-storage-record: false
+      - name: Upload draft, verify hosted digests and promote
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 deploy/ci/release.py publish
+
+  live:
+    name: Verify public updater channel
+    needs: [plan, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Fetch the release as an Amber installation would
+        working-directory: tunnel
+        env:
+          AMBER_TEST_RELEASES: '1'
+          AMBER_EXPECT_VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          for delay in 0 20 60 90; do
+            sleep "$delay"
+            if go test -mod=readonly -count=1 -v -run '^TestLivePackages$' ./internal/update; then
+              exit 0
+            fi
+          done
+          exit 1

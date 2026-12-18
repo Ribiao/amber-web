@@ -1,5 +1,7 @@
 # Amber Web
 
+[![CI](https://github.com/Weakcat/amber-web/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Weakcat/amber-web/actions/workflows/ci.yml) · [构建、演练与发布](deploy/ci/README.md)
+
 在浏览器里连接自己的电脑。Amber Web 提供终端、工作区和文件管理，终端程序由 [Herdr Core（hc）](https://github.com/herdrdev/herdr-core) 独立运行。关闭网页或升级 Amber Web 后，可以重新接入同一个 HC 会话。
 
 [下载安装包](https://github.com/Weakcat/amber-web/releases/latest) · [部署与回退](deploy/README.md) · [操作手册](design/web/README.md) · [构建参数](deploy/README.md#ci-构建版本) · [前端开发和测试](web-terminal/README.md)

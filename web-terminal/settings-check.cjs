@@ -11,7 +11,7 @@ async function check(browser,mode,width,height,touch){
   const release={version:'2.7.15',build:'905',os:'darwin',arch:'arm64',commit:'abcdef123456',
     assets:'a'.repeat(32),config:'/private/deployment',session:'private-session',host:'127.0.0.1'};
   let versionRequests=0,failVersion=false;
-  page.on('pageerror',e=>errors.push(e.message));
+  page.on('pageerror',e=>{errors.push(e.message);console.error(mode,e.message)});
   const click=selector=>touch?page.tap(selector):page.click(selector);
   const shot=async tag=>{
     if(process.env.AMBER_NAV_SHOTS)await page.screenshot({path:path.join(process.env.AMBER_NAV_SHOTS,mode+'-'+tag+'.png'),scale:'css'});
@@ -174,15 +174,40 @@ async function check(browser,mode,width,height,touch){
   const end=await page.locator('#keyPreview [data-code=esc]').boundingBox();
   const a={x:start.x+14,y:start.y+15},b={x:end.x+16,y:end.y+15};
   if(touch){
+    await page.evaluate(()=>{
+      window.keyTouches=[];
+      for(const type of ['pointerdown','pointerup','pointercancel','click']){
+        document.addEventListener(type,e=>{
+          const button=e.target.closest('button');
+          keyTouches.push([type,button?.id||button?.dataset.code||e.target.tagName,
+            Math.round(e.clientX),Math.round(e.clientY),get('prefContent').scrollTop]);
+        },true);
+      }
+    });
     const cdp=await page.context().newCDPSession(page);
-    for(const [type,touchPoints] of [['touchStart',[a]],['touchMove',[b]],['touchEnd',[]]])
-      await cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+    // Reorder with a controlled drag. End stationary on the destination
+    // so Linux Chromium does not consume the next tap to cancel a fling.
+    const frame=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(resolve)));
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[a]});
+    for(let i=1;i<=4;i++){
+      await frame();
+      const point={x:a.x+(b.x-a.x)*i/4,y:a.y+(b.y-a.y)*i/4};
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[point]});
+    }
+    await page.waitForTimeout(150);
+    await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     await cdp.detach();
   }else{
     await page.mouse.move(a.x,a.y);await page.mouse.down();await page.mouse.move(b.x,b.y,{steps:4});await page.mouse.up();
   }
   assert.deepEqual((await pins()).slice(0,2),['esc','ctrl']);
   await click('#addCustom');await fits();
+  if(touch&&!await page.isVisible('.customFields input')){
+    console.error(mode,await page.evaluate(()=>({
+      events:keyTouches,active:document.activeElement.id,scroll:get('prefContent').scrollTop,
+      target:get('addCustom').getBoundingClientRect().toJSON()
+    })));
+  }
   await page.fill('.customFields input','中断');
   await page.selectOption('.customFields select','KeyC');
   await click('.modifierOptions button:first-child');
