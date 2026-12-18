@@ -116,8 +116,14 @@ def smoke(directory, target):
             if (info["CFBundleShortVersionString"], info["CFBundleVersion"]) != (
                     os.environ["AMBER_VERSION"], os.environ["AMBER_BUILD"]):
                 raise ValueError("Info.plist version mismatch")
+        if example != (ROOT / "tunnel/cmd/amber-web/amber-web.example.toml").read_bytes():
+            raise ValueError("packaged TOML differs from the public template")
+        # Windows creates a dedicated HC session on first use. The example
+        # in the archive is still the shared and unmodified public template.
+        if system == "windows":
+            example = example.replace(b"[hc]", b'[hc]\nsession = "amber-web"', 1)
         if subprocess.check_output([exe, "--print-config"], timeout=15) != example:
-            raise ValueError("packaged and embedded configurations differ")
+            raise ValueError("incorrect platform-specific default configuration")
         actual = json.loads(subprocess.check_output([exe, "--version-json"], timeout=15))
         expected = dict(os=system, arch=arch, version=os.environ["AMBER_VERSION"],
                         build=os.environ["AMBER_BUILD"], commit=os.environ["AMBER_COMMIT"][:12],

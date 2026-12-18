@@ -100,6 +100,7 @@ jobs:
           package-manager-cache: false
       - run: node --test web-terminal/*.test.mjs
       - name: Install pinned Chromium test tools
+        id: chromium
         working-directory: web-terminal
         run: |
           npm ci --ignore-scripts --no-fund --no-audit
@@ -109,11 +110,14 @@ jobs:
         env:
           NODE_PATH: ${{ github.workspace }}/web-terminal/node_modules
         run: |
+          failed=0
           for check in tabs settings updates viewport pixel; do
-            node "web-terminal/$check-check.cjs"
+            node "web-terminal/$check-check.cjs" || failed=1
           done
-          node deploy/migration-check.cjs
+          node deploy/migration-check.cjs || failed=1
+          exit "$failed"
       - name: Files, folders, clipboard, Kitty and Zstd
+        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
         working-directory: tunnel
         env:
           AMBER_BROWSER_TEST: '1'
@@ -247,6 +251,7 @@ jobs:
         if: runner.os == 'Linux'
         run: python3 deploy/ci/packages.py linux-arm64 out
       - working-directory: tunnel
+        if: ${{ !cancelled() }}
         run: go test -mod=readonly -count=1 ./...
 
   required:
