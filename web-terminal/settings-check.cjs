@@ -11,8 +11,15 @@ async function check(browser,mode,width,height,touch){
   const release={version:'2.7.15',build:'905',os:'darwin',arch:'arm64',commit:'abcdef123456',
     assets:'a'.repeat(32),config:'/private/deployment',session:'private-session',host:'127.0.0.1'};
   let versionRequests=0,failVersion=false;
-  page.on('pageerror',e=>errors.push(e.message));
-  const click=selector=>touch?page.tap(selector):page.click(selector);
+  page.on('pageerror',e=>{errors.push(e.message);console.error(mode,e.message)});
+  const click=async selector=>{
+    const target=page.locator(selector).first();
+    if(!touch)return target.click();
+    // A tap immediately following a CDP drag may otherwise hit the old
+    // compositor position while the nested settings panel scrolls.
+    await target.scrollIntoViewIfNeeded();
+    await target.tap();
+  };
   const shot=async tag=>{
     if(process.env.AMBER_NAV_SHOTS)await page.screenshot({path:path.join(process.env.AMBER_NAV_SHOTS,mode+'-'+tag+'.png'),scale:'css'});
   };

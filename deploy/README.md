@@ -47,6 +47,8 @@ NetBird 管理服务器和登录身份不写入这份 TOML。服务端使用这�
 
 ## CI 构建版本
 
+正式发布和演练由 GitHub Actions 完成。日常改动通过 PR 合入，推送版本标签后再人工批准发布。具体步骤、校验和故障处理见[从 PR 到 GitHub Release](ci/README.md)。
+
 Windows、macOS 和 Linux 打包脚本共用 [构建参数](../tunnel/cmd/amber-web/build-env.sh)。本地构建的默认版本和编号在 [version.go](../tunnel/internal/desktop/version.go)。一次发布的不同平台任务应传入同一组值。构建时只读取下列显式变量，用户的主机名、仓库路径和分支名不会出现在「关于」里。
 
 | 环境变量 | 值 |

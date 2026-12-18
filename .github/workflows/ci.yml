@@ -103,7 +103,7 @@ jobs:
         working-directory: web-terminal
         run: |
           npm ci --ignore-scripts --no-fund --no-audit
-          ./node_modules/.bin/playwright install --with-deps chromium
+          ./node_modules/.bin/playwright install --with-deps --only-shell chromium
           sudo apt-get install -y fonts-noto-cjk
       - name: Desktop and mobile interactions
         env:
@@ -140,18 +140,40 @@ jobs:
           ln -s "$RUNNER_TEMP/herdr-core" "$RUNNER_TEMP/hc"
           GOPATH="$(go env GOPATH)" PATH="$RUNNER_TEMP:$PATH" python3 deploy/check-updates.py
 
+  mac:
+    needs: checks
+    name: Test and package macOS ARM64
+    runs-on: macos-26
+    timeout-minutes: 12
+    env:
+      AMBER_VERSION: ${{ needs.checks.outputs.version }}
+      AMBER_BUILD: ${{ needs.checks.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Test, package and verify the signed app
+        run: |
+          (cd tunnel && go mod download && go mod verify && go test -mod=readonly -count=1 ./...)
+          GOPATH="$(go env GOPATH)" deploy/build-macos.sh out
+          python3 deploy/ci/packages.py darwin-arm64 out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bundle-darwin-arm64
+          path: out/
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+          overwrite: true
+
   build:
     needs: checks
-    name: Package ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-windows
-            runner: ubuntu-24.04
-          - target: darwin-arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
+    name: Package Linux and Windows
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
       AMBER_VERSION: ${{ needs.checks.outputs.version }}
@@ -170,19 +192,13 @@ jobs:
           export GOPATH
           GOPATH="$(go env GOPATH)"
           (cd tunnel && go mod download && go mod verify)
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            (cd tunnel && go test -mod=readonly -count=1 ./...)
-            deploy/build-macos.sh out
-            python3 deploy/ci/packages.py darwin-arm64 out
-          else
-            deploy/build-linux.sh out
-            (cd out && sha256sum -c SHA256SUMS-linux && rm SHA256SUMS-linux)
-            deploy/build-windows.sh out
-            python3 deploy/ci/packages.py linux-amd64 out
-          fi
+          deploy/build-linux.sh out
+          (cd out && sha256sum -c SHA256SUMS-linux && rm SHA256SUMS-linux)
+          deploy/build-windows.sh out
+          python3 deploy/ci/packages.py linux-amd64 out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bundle-${{ matrix.target }}
+          name: bundle-linux-windows
           path: out/
           if-no-files-found: error
           retention-days: 2
@@ -235,7 +251,7 @@ jobs:
 
   required:
     name: CI required
-    needs: [checks, go, browser, upgrade, build, native]
+    needs: [checks, go, browser, upgrade, build, native, mac]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 8
