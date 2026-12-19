@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>扫码登录 · Amber</title>
+<link rel="icon" href="/amber.svg">
+<style>
+:root{--bg:#f4f5f7;--panel:#fff;--text:#16222c;--soft:#596572;--line:#dee3e9;--tile:#f6f8fa;--accent:#99500a;--tint:#fff0d7;--green:#177253;--gold:#ffbd63;--shadow:#24313d0d}
+@media(prefers-color-scheme:dark){
+ :root{--bg:#101417;--panel:#1b2127;--text:#f3f5f8;--soft:#adb9c5;--line:#343e47;--tile:#232c34;--accent:#ffc477;--tint:#3c3020;--green:#73ddb0;--shadow:#0003}
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;padding:24px;min-height:100vh;min-height:100svh;display:grid;place-items:center;background:radial-gradient(ellipse at 18% -15%,#ffb04914,transparent 56%),var(--bg);color:var(--text);font:15px/1.55 system-ui,sans-serif}
+main{width:min(800px,100%);background:var(--panel);border-radius:26px;border:1px solid var(--line);box-shadow:0 18px 56px var(--shadow);overflow:hidden}
+header,.brand,.server,.status,.caption,li,footer{display:flex;align-items:center}
+header{justify-content:space-between;padding:24px 36px;gap:12px;border-bottom:1px solid var(--line)}
+.brand{gap:10px;font-size:22px;font-weight:680;letter-spacing:-.7px}
+.server{gap:7px;min-width:0;color:var(--soft);font-size:14px;overflow-wrap:anywhere}
+svg{flex:none;width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.content{display:grid;grid-template-columns:1.12fr 1fr;align-items:center;gap:24px;padding:34px 36px 36px 44px}
+h1{font-size:31px;letter-spacing:-.04em;line-height:1.25;margin:0 0 12px;font-weight:650}
+p,ol{padding:0;margin:0;color:var(--soft)}
+ol{list-style:none;margin:26px 0 0;display:grid;gap:20px}
+li{gap:13px;font-size:14px}
+li b{font-weight:570;color:var(--text);font-size:15px}
+li span{flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font:600 14px system-ui;background:var(--tile);border:1px solid var(--line)}
+li.active span{background:var(--gold);color:#362007;border-color:transparent}
+small{display:block;font-size:13px;margin-top:3px}
+.verify{background:var(--tile);border:1px solid var(--line);border-radius:20px;display:grid;justify-items:center;gap:14px;padding:20px 12px}
+.status,.caption{width:min(244px,100%);justify-content:space-between;gap:8px;font-size:13px;color:var(--soft)}
+#message{color:var(--text);font-weight:550}
+#message::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:#de8d21;margin-right:7px}
+[data-phase=scanned] #message::before,[data-phase=approved] #message::before{background:var(--green)}
+time{font-variant-numeric:tabular-nums}
+.clock{display:flex;align-items:center;gap:4px}
+#replace{display:grid;place-items:center;border:0;background:none;color:var(--accent);cursor:pointer;border-radius:9px;width:36px;height:36px;margin:-8px -8px -8px 0}
+#replace:hover{background:var(--tint)}
+.frame{display:grid;place-items:center;width:min(244px,100%);aspect-ratio:1;position:relative;border-radius:16px;overflow:hidden;background:white;box-shadow:0 1px 6px var(--shadow)}
+#qr{display:block;width:100%}
+#notice{position:absolute;inset:0;padding:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:var(--soft);background:var(--panel);overflow:auto;gap:12px;font-size:14px}
+#notice svg{width:42px;height:42px;color:var(--accent);stroke-width:1.4}
+#again{border:0;background:var(--gold);color:#32200a;cursor:pointer;font:600 14px system-ui;border-radius:11px;padding:11px 22px}
+#again:hover{filter:brightness(1.05)}
+#code{font:600 25px/1.4 ui-monospace,monospace;letter-spacing:.08em;white-space:pre;color:var(--text)}
+footer{gap:10px;color:var(--soft);border-top:1px solid var(--line);justify-content:center;font-size:13px;padding:16px 26px}
+footer svg{color:var(--accent)}
+@media(max-width:700px){
+ body{padding:14px}
+ main{max-width:440px;border-radius:20px}
+ header{padding:16px 20px;flex-wrap:wrap}
+ .brand{font-size:19px}.brand img{width:28px;height:28px}
+ .server{font-size:13px}
+ .content{display:flex;flex-direction:column;gap:18px;padding:22px 16px 16px}
+ h1{font-size:24px;margin-bottom:7px}
+ .intro{text-align:center;font-size:14px}
+ ol{display:none}
+ .verify{width:100%;padding:16px;gap:10px}
+ footer{padding:14px 18px;font-size:12px}
+}
+</style>
+</head>
+<body>
+<main>
+<header><div class="brand"><img src="/amber.svg" width="34" height="34" alt="">Amber</div>
+<div class="server"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 15v2"/></svg><span id="host"></span></div></header>
+<div class="content">
+<section class="intro">
+<h1>扫码登录工作区</h1>
+<p id="help">使用已绑定的 Amber 手机扫码。</p>
+<ol>
+<li class="active"><span>1</span><div><b>打开「扫码与设备」</b><small>在 Amber 手机菜单里选择「扫一扫」</small></div></li>
+<li><span>2</span><div><b>核对域名和六位数字</b><small>两端显示的内容应完全一致</small></div></li>
+<li><span>3</span><div><b>在手机上确认登录</b><small>此页面会自动进入工作区</small></div></li>
+</ol>
+</section>
+<section class="verify" aria-label="登录验证">
+<div class="status"><span id="message" role="status">正在获取二维码</span><div class="clock"><time id="time"></time><button hidden id="replace" title="更换二维码" aria-label="更换二维码"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M4.5 8A8.5 8.5 0 0 1 20 11M4 13a8.5 8.5 0 0 0 15.5 3"/></svg></button></div></div>
+<div class="frame">
+<img id="qr" hidden alt="本次登录二维码">
+<div id="notice"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2M9 11l2 2 4-4"/></svg><span id="detail">正在连接服务器…</span><button hidden id="again">刷新二维码</button></div>
+</div>
+<div class="caption"><span>核对码</span><strong id="code">––– –––</strong></div>
+</section>
+</div>
+<footer><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM9 12l2 2 4-5"/></svg>登录后可操作终端和文件。在公用电脑上使用后，请主动退出。</footer>
+</main>
+<script src="/auth-flow.js"></script><script src="/login.js"></script>
+</body>
+</html>

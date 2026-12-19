@@ -21,10 +21,12 @@ import (
 // (for example a local screenshot) must not get copied into a Go binary.
 //
 //go:embed ui/index.html ui/amber.svg ui/app.js ui/app.css ui/workspaces.js
+//go:embed ui/login.html ui/login.js ui/auth-flow.js ui/access.js
 //go:embed ui/panes.js ui/pane-ui.js ui/panes.css
 //go:embed ui/keys.js ui/keys.css ui/key-editor.js ui/settings.js ui/settings.css ui/updates.js
 //go:embed ui/images.js ui/file-client.js ui/files.js ui/files.css ui/folders.js ui/folders.css
-//go:embed ui/terminal-stream.js ui/terminal-batch.js ui/zstd.wasm ui/LICENSE-zstd
+//go:embed ui/terminal-stream.js ui/terminal-batch.js ui/terminal-copy.js ui/zstd.wasm ui/LICENSE-zstd ui/LICENSE-qrcode
+//go:embed ui/vt-client.js ui/vt-worker.js
 //go:embed ui/surface.html ui/surface.js ui/ghostty-web.js ui/ghostty-vt.wasm ui/screen.js ui/kitty-layout.js ui/kitty.js
 //go:embed ui/LICENSE-ghostty ui/LICENSE-ghostty-web
 var pages embed.FS
@@ -67,7 +69,7 @@ func loadAssets() (map[string]asset, string) {
 	version := fmt.Sprintf("v=%x", sum.Sum(nil)[:16])
 	refs := regexp.MustCompile(`(src|href)="(/?[a-zA-Z0-9_.-]+\.(js|css|svg))"`)
 	for route, a := range assets {
-		if route == "/index.html" || route == "/surface" {
+		if route == "/index.html" || route == "/login.html" || route == "/surface" {
 			a.raw = refs.ReplaceAll(a.raw, []byte(`$1="$2?`+version+`"`))
 		}
 		// Static responses are compressed once per release in this process.
@@ -117,7 +119,7 @@ func serveAsset(w http.ResponseWriter, r *http.Request) {
 	}
 	h := w.Header()
 	// Always fetch the entry page. Only exact content versions are reusable.
-	if route != "/index.html" && r.URL.RawQuery == version {
+	if route != "/index.html" && route != "/login.html" && r.URL.RawQuery == version {
 		h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	}
 	h.Set("Content-Type", a.mime)

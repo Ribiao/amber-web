@@ -35,7 +35,7 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
 
   // Decode strictly in wire order. A partial block still owns its decoder
   // view until we copy its remaining bytes, before decoding the next block.
-  // The surface consumes each view synchronously before this scratch is reused.
+  // The surface owns a copy before returning an asynchronous completion.
   function take(limit){
     const n=Math.min(limit,backlog);
     let used=0,chunk;
@@ -85,7 +85,12 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
     const newline=chunk.indexOf(10);
     return newline<0||chunk.indexOf(10,newline+1)<0;
   }
+  // Keep a bounded pipeline even when a slow or suspended worker cannot
+  // consume input. Leave further data compressed in the HC receive window.
+  const capacity=4;
+  let outstanding=0, generation=0;
   function submit(limit,interactive=false){
+    if(outstanding>=capacity)return false;
     const start=now();
     let chunk;
     try{chunk=take(limit)}catch{invalid();return false}
@@ -112,7 +117,16 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
     // three more outstanding replies, then only for a split character.
     if(echo&&--echoParts)echoUntil=Math.min(echoUntil,start+(echoParts>=3?48:6));
     else echoUntil=echoParts=0;
-    receive(chunk,echo,firstReply);
+    const completion=receive(chunk,echo,firstReply);
+    if(completion?.then){
+      const owner=generation;
+      outstanding++;
+      completion.then(()=>{
+        if(owner!==generation)return;
+        outstanding--;
+        if(backlog&&scheduled===null&&coalesce===null)schedule();
+      },()=>{if(owner===generation)invalid()});
+    }
     const ms=now()-start;
     spent+=ms;submitted+=chunk.length;
     if(chunk.length>=step)bulkUntil=start+120;
@@ -129,7 +143,7 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
   }
   function schedule(){
     releaseDelay();
-    if(scheduled===null&&backlog&&visible())scheduled=requestAnimationFrame(drain);
+    if(outstanding<capacity&&scheduled===null&&backlog&&visible())scheduled=requestAnimationFrame(drain);
   }
   function drain(stamp){
     scheduled=null;
@@ -218,6 +232,7 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
     spent=submitted=gestureUntil=echoUntil=echoParts=commitUntil=bulkUntil=collectUntil=0;
   }
   function clear(){
+    generation++;outstanding=0;
     pause();queue.length=head=backlog=0;scratch=tail=null;
   }
   return {push,pause,clear,beforePaint,resume:schedule,

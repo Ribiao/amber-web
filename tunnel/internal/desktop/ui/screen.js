@@ -297,6 +297,7 @@ function installFrameCache(term, renderer, gutter) {
 // The screen coordinate includes scrollback, unlike isRowWrapped(y).
 function terminalRowContinues(term,row,history){
   const grid=term.wasmTerm;
+  if(grid.rowContinues)return grid.rowContinues(row);
   if(grid.exports?.amber_row_continues)return !!grid.exports.amber_row_continues(grid.handle,row);
   return row>=history&&!!grid.isRowWrapped?.(row-history);
 }
@@ -304,11 +305,11 @@ function terminalRowContinues(term,row,history){
 // Read on demand for selection and pointer hit testing. Ghostty's wide
 // cells have a trailing spacer which is not a space in the original text.
 // Decode the live viewport at most once, even across several wrapped rows.
-function terminalTextRange(term,start,end,point){
+function terminalTextRange(term,start,end,point,glyphs,viewport){
   const grid=term.wasmTerm,history=term.getScrollbackLength(),cols=term.cols;
   if(start.absoluteRow>end.absoluteRow||start.absoluteRow===end.absoluteRow&&start.col>end.col)
     [start,end]=[end,start];
-  let viewport,text='',hit=-1;
+  let text='',hit=-1;
   for(let n=start.absoluteRow;n<=end.absoluteRow;n++){
     const y=n-history;
     if(y>=term.rows)break;
@@ -320,20 +321,103 @@ function terminalTextRange(term,start,end,point){
     let x=n===start.absoluteRow?start.col:0;
     if(x>0&&cells[base+x-1]?.width===2)x--;
     let row='';
+    const firstGlyph=glyphs?.length;
     for(;x<=last&&x<cols;x++){
       const c=cells[base+x];
       if(!c)break;
+      // A wide glyph may also leave a zero-width spacer at the end of
+      // the preceding row. It is padding, not a space in the command.
+      if(x===cols-1&&c.width===0&&!c.codepoint)continue;
       if(point?.absoluteRow===n&&point.col>=x&&point.col<x+(c.width||1))hit=text.length+row.length;
+      // Copy mode indexes whole glyphs, never half an emoji or wide cell.
+      const from=text.length+row.length;
       if(c.codepoint===0x10eeee)row+=" ";
       else if(c.grapheme_len)row+=y<0?grid.getScrollbackGraphemeString(n,x):grid.getGraphemeString(y,x);
       else row+=String.fromCodePoint(c.codepoint||32);
+      if(glyphs)glyphs.push({from,to:text.length+row.length,x,y:n-start.absoluteRow,w:c.width||1});
       if(c.width===2)x++;
     }
     const wrapped=n<end.absoluteRow&&terminalRowContinues(term,n+1,history);
     text+=wrapped?row:row.trimEnd();
+    if(glyphs)while(glyphs.length>firstGlyph&&glyphs.at(-1).from>=text.length)glyphs.pop();
     if(n<end.absoluteRow&&!wrapped)text+='\n';
   }
   return {text,hit};
+}
+
+// Normal history already has stable absolute rows. In the alternate buffer
+// the application scrolls by rewriting cells, possibly across several HC
+// packets. Follow the actual committed text, never the requested wheel delta.
+function followSelection(term) {
+  const s=term.selectionManager,grid=term.wasmTerm;
+  if(!s?.getSelection||!grid?.getViewport)return;
+  const alternate=()=>term.buffer.active.type==='alternate';
+  let anchor,dirty=false;
+
+  function remember(){
+    anchor=null;
+    const {selectionStart:a,selectionEnd:b}=s;
+    if(!a||!b||!alternate()||(!s.isSelecting&&!term.hasSelection()))return;
+    const first=Math.min(a.absoluteRow,b.absoluteRow),last=Math.max(a.absoluteRow,b.absoluteRow);
+    const history=term.getScrollbackLength();
+    if(first<history||last>=history+term.rows)return;
+    const text=terminalTextRange(term,a,b).text;
+    let row=s.isSelecting?a.absoluteRow:first;
+    const line=y=>terminalTextRange(term,{absoluteRow:y,col:0},{absoluteRow:y,col:term.cols-1}).text;
+    let key=line(row);
+    if(!s.isSelecting&&!key.trim()&&first!==last){row=last;key=line(row)}
+    anchor={a,b,first,last,row,key,text,cols:term.cols,drag:s.isSelecting};
+  }
+  term.onSelectionChange(remember);
+  const clear=s.clearSelection.bind(s);
+  s.clearSelection=()=>{anchor=null;clear()};
+  s.getSelection=()=>{
+    const {selectionStart:a,selectionEnd:b}=s;
+    if(!a||!b||!term.hasSelection())return '';
+    // A copy event may arrive while a synchronized update is incomplete.
+    if(anchor?.a===a&&anchor.b===b&&!anchor.drag)return anchor.text;
+    return terminalTextRange(term,a,b).text;
+  };
+  function reconcile(){
+    if(!dirty)return;
+    dirty=false;
+    if(!anchor||s.selectionStart!==anchor.a){anchor=null;return}
+    const {a,b,first,last,row,key,text,cols,drag}=anchor;
+    const history=term.getScrollbackLength();
+    const end=history+term.rows;
+    if(alternate()&&term.cols===cols){
+      grid.update();
+      const cells=grid.getViewport();
+      const read=(from,to)=>terminalTextRange(term,from,to,null,null,cells).text;
+      const line=y=>read({absoluteRow:y,col:0},{absoluteRow:y,col:cols-1});
+      if(first>=history&&last<end&&line(row)===key&&(drag||read(a,b)===text))return;
+      // Require a unique matching row and verify the whole selected range.
+      // A repeated prompt or a page of unrelated output must not be copied.
+      let shift;
+      for(let y=history;key.trim()&&y<end;y++){
+        if(line(y)!==key)continue;
+        const delta=y-row;
+        if(!drag&&(first+delta<history||last+delta>=end||
+          read({...a,absoluteRow:a.absoluteRow+delta},{...b,absoluteRow:b.absoluteRow+delta})!==text))continue;
+        if(shift!==undefined){shift=undefined;break}
+        shift=delta;
+      }
+      if(shift!==undefined){
+        s.markCurrentSelectionDirty();
+        a.absoluteRow+=shift;
+        if(!drag)b.absoluteRow+=shift;
+        anchor.row+=shift;anchor.first+=shift;anchor.last+=shift;
+        return;
+      }
+    }
+    anchor=null;
+    s.clearSelection();
+  }
+  return {
+    beforeWheel(){if(s.isSelecting&&!anchor)remember()},
+    output(){if(anchor)dirty=true},
+    reconcile
+  };
 }
 
 // Use the same Ghostty 0.4 key encoder as the physical keyboard. Key names
@@ -860,9 +944,9 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
   try {
     const el = document.getElementById('term');
     const {init, Ghostty, Terminal, FitAddon} = window.GhosttyWeb;
-    let ghostty;
+    let ghostty, compiled;
     if (window.amberTerminal.engine) {
-      const compiled = await window.amberTerminal.engine;
+      compiled = await window.amberTerminal.engine;
       if (!compiled) throw Error('Terminal engine unavailable');
       // Share the compiled code only. The allocator, screen, scrollback
       // and input encoder must belong to this one terminal.
@@ -879,6 +963,10 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       fontSize: validSize(initialSize) ? initialSize : 10, fontFamily: 'monospace',
       theme: {background: '#121619', foreground: '#e7e8e9', cursor: '#ffc284'},
       scrollback: 5000, disableStdin: true, cursorBlink: false
+    });
+    const remote = compiled && await openTerminalWorker(compiled,term,()=>{
+      if (!stopped) post({op:'workerError'});
+      stopped=true;
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -1010,6 +1098,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     }
 
     const invalidateRows = installFrameCache(term, renderer, gutter);
+    const selectionAnchor = window.amberTerminal.bindDesktop && followSelection(term);
 
     // The pinned Ghostty Web 0.4.0 starts a perpetual RAF even with a steady
     // cursor. Drive its normal render pass once per dirty frame instead.
@@ -1118,6 +1207,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (stopped || waitForCommit()) return;
       const started = performance.now();
       const offset = term.getViewportY();
+      if (remote?.needHistory(invalidate)) return;
+      selectionAnchor?.reconcile();
       const redrawLayers = graphics?.prepare(offset);
       let reused = false;
       try { if (!redrawLayers) reused = slide(offset); } catch (_) { canSlide = false; }
@@ -1258,22 +1349,35 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     window.receive = (encoded, echo = false, firstReply = false) => {
       if (stopped) return;
       try {
-        // Make a local-realm view for Ghostty's instanceof checks. The
-        // parser consumes it synchronously. Kitty copies incomplete APCs.
+        // Make a local-realm view for Ghostty's instanceof checks.
         const bytes = typeof encoded === 'string'
           ? Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
           : ArrayBuffer.isView(encoded)
             ? new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength)
             : new Uint8Array(encoded);
+        // The parent reuses its decompression and batching buffers as soon
+        // as this call returns. Own a copy until the worker acknowledges.
+        if(remote){
+          const owned=bytes.slice();
+          return remote.enqueue(()=>consume(owned,echo,firstReply));
+        }
+        return consume(bytes,echo,firstReply);
+      } catch (_) { fail(); }
+    };
+    function consume(bytes,echo,firstReply) {
+      try {
         const count = bytes.length;
         const offset = term.getViewportY();
         const history = offset > 0 ? term.getScrollbackLength() : 0;
-        invalidate();
-        // Ghostty parses synchronously and resets the viewport to live.
-        // Restore the anchor before paint, never in the callback where it
-        // could override a new gesture.
+        if(remote)return graphics.writeAsync(bytes).then(()=>{
+          if(stopped)return;
+          acknowledge();
+          commit();
+        });
         writing = true;
-        writeOutput(bytes, () => {
+        writeOutput(bytes, acknowledge);
+        commit();
+        function acknowledge(){
           if (stopped) return;
           const mode = term.hasBracketedPaste();
           if (mode !== bracketed) {
@@ -1281,18 +1385,25 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
             post({op: 'pasteMode', enabled: mode});
           }
           post({op: 'credit', count});
-        });
-        if (offset > 0 && !alternate()) {
-          const added = term.getScrollbackLength() - history;
-          term.scrollToLine(offset + Math.max(0, added));
         }
-        writing = false;
-        panel.mouseState();
-        if (offset > 0 || !latest.hidden) indicator();
-        // Paint only actual foreground output. The parser callback owns
-        // credit even if the echo can be drawn immediately.
-        if (echo === true && !offset && bytes.length <= 4096) drawEcho(firstReply);
-        else cancelEcho();
+        function commit(){
+          invalidate();
+          writing=true;
+          if (offset > 0 && !alternate() && (!remote || term.getViewportY()===offset)) {
+            const added = term.getScrollbackLength() - history;
+            term.scrollToLine(offset + Math.max(0, added));
+          }
+          if(remote && term.getViewportY()>term.getScrollbackLength())
+            term.scrollToLine(term.getScrollbackLength());
+          writing = false;
+          selectionAnchor?.output();
+          panel.mouseState();
+          if (offset > 0 || !latest.hidden) indicator();
+          // Paint only actual foreground output. The parser callback owns
+          // credit even if the echo can be drawn immediately.
+          if (echo === true && !offset && bytes.length <= 4096) drawEcho(firstReply);
+          else cancelEcho();
+        }
       } catch (_) {
         fail();
       }
@@ -1423,7 +1534,15 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (!lines) return true;
       const before = term.getViewportY();
       term.scrollLines(-lines);
-      return term.getViewportY() !== before;
+      const after = term.getViewportY();
+      // No mousemove fires when the pointer stays still during a wheel drag.
+      // Keep the original anchor in history and the moving end under the mouse.
+      const s = term.selectionManager;
+      if (s?.isSelecting && s.selectionEnd && after !== before) {
+        s.selectionEnd.absoluteRow += Math.floor(before) - Math.floor(after);
+        s.requestRender();
+      }
+      return after !== before;
     }
     // Trackpads deliver many sub-row deltas. Accumulate the remainder
     // locally, never leave the terminal parked a fraction above live output.
@@ -1434,6 +1553,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (!term.hasMouseTracking() || !term.getMode(1006) || term.getMode(1016)) return false;
       const cell = mouseCell(point, true);
       if (cell) {
+        selectionAnchor?.beforeWheel();
         const report = '\x1b[<' + (lines < 0 ? 64 : 65) + ';' + cell + 'M';
         input(report.repeat(Math.min(limit, Math.abs(lines))));
       }
@@ -1548,9 +1668,12 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       // Keep the desktop context menu. Only the explicit mobile mouse
       // mode owns the secondary button of an attached physical mouse.
       canvas.addEventListener('contextmenu', e => {
-        if (!window.amberTerminal.touchMode || !panel.mouseState() || term.getViewportY()) return;
+        if (!drag?.press && (!window.amberTerminal.touchMode || !panel.mouseState() || term.getViewportY())) return;
         e.preventDefault();
         e.stopImmediatePropagation();
+        // Android may recognize a long press before the JS timer fires.
+        if (drag?.press?.cell && (e.pointerType==='touch' || e.sourceCapabilities?.firesTouchEvents))
+          offerCopy(drag);
       }, true);
       function finishClick(e) {
         const p = press;
@@ -1577,12 +1700,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       // and reuses the IME editor on HTTP. Copy only a real selection,
       // keeping the editor and the last clipboard contents intact on click.
       const selection = term.selectionManager;
-      if (selection?.getSelection && term.wasmTerm?.getViewport) {
-        selection.getSelection = () => {
-          const {selectionStart:a,selectionEnd:b} = selection;
-          return a && b && term.hasSelection() ? terminalTextRange(term,a,b).text : '';
-        };
-      }
       if (selection?.copyToClipboard) selection.copyToClipboard = async text => {
         if (!term.hasSelection() || !text || stopped || document.hidden) return;
         let copied = false;
@@ -1599,24 +1716,58 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         if (!stopped) showHint(copied ? '已复制选区' : '自动复制受限，请使用浏览器的复制命令');
       };
     }
+    // A canvas has no native text selection. A stationary hold takes one
+    // snapshot of the visible rows, without entering terminal mouse mode.
+    const holdDelay = 400;
+    let hold,extendCopy;
+    function offerCopy(d) {
+      if (drag !== d || d.held || d.moved || d.image || d.mouse?.button === 2 ||
+          stopped || document.hidden || alternate() !== d.alt) return;
+      // A streaming terminal may have scrolled while the finger stayed put.
+      // Copy what is visible now. Keep the stricter checks for live clicks.
+      const cell = mouseCell({clientX:d.x,clientY:d.start});
+      if (!cell || !window.amberTerminal.copyAt) return;
+      d.held = true;
+      extendCopy = window.amberTerminal.copyAt(term,Number(cell.split(';')[1])-1,Number(cell.split(';')[0])-1);
+    }
     el.addEventListener('touchstart', e => {
+      clearTimeout(hold);
+      extendCopy?.();
+      extendCopy = null;
       const consumed = panel.busy() || !!frame;
       const dismissed = panel.dismiss();
       stopFling();
       const t = e.touches[0];
       drag = e.touches.length === 1 ? {
-        press: !consumed && pressAt(t),
-        image: !consumed && graphics?.hit(t),
+        // Stopping inertia and clearing a pending chord consume a short
+        // tap only. A deliberate hold still belongs to the visible grid.
+        press: pressAt(t), consumed,
+        image: graphics?.hit(t),
         mouse: panel.mouseState(), dismissed,
         start: t.clientY, last: t.clientY, x: t.clientX, time: e.timeStamp,
         speed: 0, carry: 0, moved: false, alt: alternate(), h: term.renderer.getMetrics().height || 18
       } : null;
+      if (drag?.press?.cell && window.amberTerminal.copyAt)
+        hold = setTimeout(offerCopy,holdDelay,drag);
     }, {capture:true, passive:true});
     el.addEventListener('touchmove', e => {
+      // The original finger remains captured by the iframe after the
+      // selection layer opens. Let it extend the range until release.
+      if (extendCopy && e.touches.length===1) {
+        e.preventDefault();
+        e.stopPropagation();
+        extendCopy(e.touches[0]);
+        return;
+      }
       const d = drag;
       if (!d || e.touches.length !== 1 || alternate() !== d.alt) { drag = null; return; }
       const t = e.touches[0];
-      if (!d.moved && Math.abs(t.clientY - d.start) < 5 && Math.abs(t.clientX - d.x) < 5) return;
+      // Allow slight drift while holding, but never turn a drag back into
+      // a link tap or a remote mouse click when the finger returns.
+      const distance = Math.hypot(t.clientY-d.start,t.clientX-d.x);
+      if (distance >= 5) d.noTap = true;
+      if (d.held || !d.moved && distance < 12) return;
+      clearTimeout(hold);
       d.moved = true;
       e.preventDefault();
       e.stopPropagation();
@@ -1640,7 +1791,12 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       } else move(lines);
     }, {capture:true, passive:false});
     el.addEventListener('touchend', e => {
+      clearTimeout(hold);
       const d = drag;
+      // A busy renderer can deliver touchend before a due timer runs.
+      if (d?.press?.cell && e.timeStamp-d.time >= holdDelay) offerCopy(d);
+      extendCopy?.();
+      extendCopy = null;
       drag = null;
       // Also consume long presses, interrupted flings and multi-touch
       // endings before they reach Ghostty's unconditional touchend focus.
@@ -1649,7 +1805,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       const mouse = panel.mouseState();
       panel.clearRight();
       const up = e.changedTouches?.[0];
-      if (d?.press && d.mouse === mouse && !d.moved && up && e.timeStamp-d.time < 350 &&
+      if (d?.press && !d.consumed && !d.held && !d.noTap && d.mouse === mouse && !d.moved && up && e.timeStamp-d.time < 350 &&
           Math.hypot(up.clientX-d.x,up.clientY-d.start)<5 && sameCell(d.press,up)) {
         // An explicitly armed right click is never a local activation.
         if (mouse?.button === 2) return sendClick(d.press.cell, 2);
@@ -1667,7 +1823,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       }
       if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed, d.h);
     }, {capture:true, passive:false});
-    el.addEventListener('touchcancel', () => { drag = null; panel.clearRight(); stopFling(); }, true);
+    el.addEventListener('touchcancel', () => { clearTimeout(hold); extendCopy?.(); extendCopy = drag = null; panel.clearRight(); stopFling(); }, true);
 
     function openKeyboard() {
       if (!ready || stopped || document.hidden || document.getElementById('kitty-preview')?.open) return;
@@ -1713,7 +1869,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     // Read backing dimensions, not layout. The host asks only on tab switches.
     window.terminalBytes = () => {
       const canvas = renderer?.getCanvas?.();
-      const heap = term.wasmTerm?.memory?.buffer.byteLength || (8 << 20);
+      const heap = remote ? remote.retainedBytes() + ghostty.memory.buffer.byteLength : term.wasmTerm?.memory?.buffer.byteLength || (8 << 20);
       return heap + (canvas ? 8 * canvas.width * canvas.height : 0) + (graphics?.retainedBytes?.() || 0);
     };
     positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);
@@ -1759,6 +1915,11 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (!size || size.cols < 2 || size.rows < 1) return;
       const id = size.cols + 'x' + size.rows;
       if (id === previous) return;
+      previous = id;
+      if(remote)return remote.enqueue(()=>applySize(size));
+      applySize(size);
+    }
+    async function applySize(size) {
       // Preserve the first visible history row across a height-only resize.
       // The offset is relative to the *new* live grid after Ghostty resizes.
       const offset = term.getViewportY();
@@ -1767,12 +1928,13 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       press = drag = null;
       panel.clearRight();
       const oldHistory = term.getScrollbackLength();
+      if(remote)await remote.resize(size.cols,size.rows);
       term.resize(size.cols, size.rows);
+      selectionAnchor?.output();
       graphics?.resize(term.getScrollbackLength()-oldHistory);
       if (anchor !== null) term.scrollToLine(Math.max(0, term.getScrollbackLength() - anchor));
       if (anchor !== null || !latest.hidden) indicator();
       invalidate();
-      previous = id;
       post({op: 'size', cols: term.cols, rows: term.rows});
     }
     window.setTerminalFontSize = size => {
@@ -1799,6 +1961,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       panel.reset();
       clearTimeout(hintTimer);
       observer.disconnect();
+      clearTimeout(hold);
       graphics?.dispose();
       term.dispose();
     }, {once:true});

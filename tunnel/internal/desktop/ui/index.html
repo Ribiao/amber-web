@@ -29,6 +29,7 @@
   <footer>
     <button id="browseFiles" data-icon="folder">文件</button>
     <div class="spacer"></div>
+    <button id="authShortcut" hidden data-icon="phone" aria-haspopup="dialog" title="安全与设备">设备</button>
     <button id="preferencesBtn" data-icon="gear" aria-haspopup="dialog">设置</button>
   </footer>
   <div id="sidebarResize" role="separator" tabindex="0" aria-label="调整侧栏宽度" aria-orientation="vertical" aria-controls="navigation" title="拖动调整侧栏宽度，双击恢复默认"></div>
@@ -39,6 +40,7 @@
     <nav id="tabs" aria-label="工作区标签"></nav>
     <button id="add" data-icon="plus" title="新建终端"></button>
     <div class="spacer"></div>
+    <button id="copyTerminal" data-icon="copy" title="复制终端文字" aria-haspopup="dialog">复制</button>
     <button id="paneSplit" data-icon="splitRight" aria-haspopup="dialog" aria-controls="tabMenu" title="拆分终端" hidden>分屏</button>
     <button id="paneRestore" data-icon="restorePane" title="还原分屏" hidden>还原分屏</button>
   </header>
@@ -76,6 +78,11 @@
     <span id="breadcrumb" class="clip"></span>
     <button id="path" hidden></button>
     <div class="spacer"></div>
+    <div id="hostUsage" role="group" aria-label="服务器资源使用率">
+      <span id="hostCPU">CPU <b>—</b></span>
+      <span id="hostMemory">内存 <b>—</b></span>
+      <span id="hostDisk">磁盘 <b>—</b></span>
+    </div>
     <span id="dims"></span><span id="state"></span>
     <button id="compression" title="查看本次终端输出流量" hidden>Zstd</button>
     <i id="light"></i><span id="status">正在连接</span>
@@ -217,6 +224,7 @@
         <button id="copyVersion" data-icon="copy" title="复制版本信息" disabled><span>复制版本信息</span></button>
         <button id="retryVersion" data-icon="refresh" hidden>重试</button>
       </div>
+      <button type="button" hidden id="authOpen">安全与访问</button>
       <div class="prefCard" id="updateRow">
         <div class="prefRow">
           <span class="prefLabel" data-icon="refresh"><span><span id="updateTitle" role="status">服务端更新</span><small id="updateDetail">GitHub 正式版</small></span></span>
@@ -254,6 +262,7 @@
           <details data-license="ghostty"><summary class="prefRow">Ghostty<small>MIT</small></summary></details>
           <details data-license="ghostty-web"><summary class="prefRow">ghostty-web<small>MIT</small></summary></details>
           <details data-license="zstd"><summary class="prefRow">Zstandard<small>BSD</small></summary></details>
+          <details data-license="qrcode"><summary class="prefRow">go-qrcode<small>MIT</small></summary></details>
         </div>
       </div>
     </section>
@@ -366,9 +375,31 @@
   <div id="fileReport" hidden role="status"></div>
   <div id="fileFoot"><span id="fileCount"></span><span class="spacer"></span><span id="fileHint"></span></div>
 </dialog>
+<dialog id="authDialog" aria-labelledby="authTitle">
+  <header><div><h2 id="authTitle">安全与设备</h2><small id="authOrigin"></small></div><button id="authClose">完成</button></header>
+  <div id="authBody">
+    <div id="authOverview">
+      <div class="authTools"><button id="authInvite" data-icon="plus" class="primary">添加手机</button><button id="authRefresh" data-icon="refresh">刷新</button></div>
+      <div id="authList"></div>
+      <div id="authActions"><button id="authLogout" hidden>退出当前浏览器</button><button id="authReset">重置所有绑定</button></div>
+    </div>
+    <section id="authStep" hidden>
+      <h3 id="authTask"></h3>
+      <img id="pairQR" hidden alt="操作二维码">
+      <strong id="authCode" hidden></strong>
+      <time id="authTime"></time>
+      <p id="authHint" role="status"></p>
+      <div class="authTools"><button id="authBack">返回</button><button id="authConfirm" class="primary" hidden>确认</button></div>
+    </section>
+    <div id="authNote" role="status"></div>
+  </div>
+</dialog>
+<script src="auth-flow.js"></script>
+<script src="access.js"></script>
 <script src="file-client.js"></script><script src="workspaces.js"></script>
 <script src="panes.js"></script><script src="pane-ui.js"></script>
 <script src="terminal-stream.js"></script><script src="terminal-batch.js"></script>
+<script src="terminal-copy.js"></script>
 <script src="app.js"></script>
 <script src="folders.js"></script><script src="keys.js"></script>
 <script src="key-editor.js"></script><script src="updates.js"></script><script src="settings.js"></script>

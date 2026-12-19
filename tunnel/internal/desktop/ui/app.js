@@ -730,6 +730,7 @@ async function api(data) {
   if(!res.ok)throw Error(await res.text());
   if(data.op==='list'){
     resumeChecks=res.headers.get('Amber-Resume')==='1';
+    hostUsage.enable(res.headers.get('Amber-Resources')==='1');
     reachedHost();
   }
   return res.json();
@@ -788,6 +789,7 @@ function canWatch(){
     layout.notify&&window.Notification?.permission==='granted');
 }
 function pauseNetwork(){
+  hostUsage.stop();
   if(refreshTimer){clearTimeout(refreshTimer);refreshTimer=null;pendingRefresh=true}
   if(!canWatch())clearTimeout(eventTimer);
   events?.cancelProbe();
@@ -800,6 +802,7 @@ function resumeNetwork(check){
   // Probe only on a real return, never on a periodic idle timer. Online
   // and visibilitychange can arrive together, both paths are idempotent.
   if(check)events?.probe();
+  hostUsage.poll();
   if(pendingRefresh){
     pendingRefresh=false;
     if(!loaded)refresh();else queueRefresh();
@@ -824,10 +827,11 @@ window.addEventListener('online',()=>{offline=false;resumeNetwork(true)});
 // A half-open TCP connection may still look OPEN to the browser. Probe
 // only the foreground sockets. Any incoming traffic proves liveness.
 function socket(path,stale){
-  const ws=new WebSocket('ws://'+location.host+'/'+path);
+  const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/'+path);
   let timer;
   ws.cancelProbe=()=>{clearTimeout(timer);timer=null};
   ws.addEventListener('close',ws.cancelProbe);
+  if(path==='events'&&location.protocol==='https:')ws.addEventListener('close',()=>window.checkAccess?.());
   ws.addEventListener('message',e=>{
     if(offline)reachedHost();
     if(timer)ws.cancelProbe();
@@ -856,22 +860,84 @@ function notifyTask(address,kind){
     n.onclick=()=>{window.focus();if(t)openTab(find(id(t)));n.close()};
   }catch{ /* An unavailable notification must not interrupt the state stream. */ }
 }
+// Sample only when the desktop footer has room. Never involve HC, an
+// attachment or the list-refresh path in a resource update.
+const hostUsage=(()=>{
+  const bar=get('hostUsage');
+  let timer,deadline,warming=false;
+  function capacity(n){
+    const [size,unit]=n>=2**40?[2**40,'TiB']:n>=2**30?[2**30,'GiB']:[2**20,'MiB'];
+    return (n/size).toFixed(1)+' '+unit;
+  }
+  function meter(id,label,pct,detail){
+    const el=get(id),value=pct==null?'—':pct+'%';
+    if(el.firstElementChild.textContent!==value){
+      el.firstElementChild.textContent=value;
+      el.style.setProperty('--used',pct==null?'0%':value);
+    }
+    el.title=label+' · '+(detail||value);
+  }
+  function render(sample){
+    meter('hostCPU','整机 CPU 使用率',sample?.cpu);
+    function volume(id,label,data){
+      meter(id,label,data?.total?Math.round(data.used*100/data.total):null,
+        data?.total?'已用 '+capacity(data.used)+' / '+capacity(data.total):'');
+    }
+    volume('hostMemory','物理内存',sample?.memory);
+    volume('hostDisk','系统盘',sample?.disk);
+  }
+  function stop(){
+    clearTimeout(timer);clearTimeout(deadline);warming=false;render(null);
+  }
+  function visible(){
+    return !pageActivity.hidden&&!leaving&&!offline&&events?.readyState===WebSocket.OPEN&&bar.offsetWidth>0;
+  }
+  function poll(){
+    clearTimeout(timer);
+    if(!visible()){stop();return}
+    if(!events.bufferedAmount)events.send('{"op":"resources"}');
+    timer=setTimeout(poll,5000);
+  }
+  function update(sample){
+    if(!visible())return;
+    render(sample);
+    clearTimeout(deadline);
+    deadline=setTimeout(()=>render(null),12000);
+    // The first CPU value needs two readings. A disk-only build has no memory sample either.
+    if(sample.cpu!=null)warming=false;
+    else if(!warming&&sample.memory){
+      warming=true;
+      clearTimeout(timer);timer=setTimeout(poll,1250);
+    }
+  }
+  // A wider reading or a change between compact and full bars does not
+  // need a new sample. Only react to the strip appearing or disappearing.
+  let shown=false;
+  new ResizeObserver(([entry])=>{
+    const next=entry.contentRect.width>0;
+    if(next!==shown){shown=next;poll()}
+  }).observe(bar);
+  return {enable:on=>bar.classList.toggle('enabled',on),poll,update,stop};
+})();
 function watch() {
   if(events||!canWatch())return;
   clearTimeout(eventTimer);
   const ws=events=socket('events',lost=>{
     if(events===lost){events=null;watch()}
   });
-  ws.onopen=()=>{if(ws===events)window.amberSettings?.connected?.()};
+  ws.onopen=()=>{if(ws===events){hostUsage.poll();window.amberSettings?.connected?.()}};
   ws.onmessage=e=>{
     if(ws!==events)return;
-    const [address,kind]=JSON.parse(e.data);
+    const msg=JSON.parse(e.data);
+    if(msg.resources){hostUsage.update(msg.resources);return}
+    const [address,kind]=msg;
     eventDelay=600;
     if(address)notifyTask(address,kind);
     queueRefresh(kind==='panes'?40:450);
   };
   ws.onclose=()=>{
     if(events!==ws||leaving||!loaded)return;
+    hostUsage.stop();
     events=null;status('正在恢复状态同步','blocked');
     if(!canWatch())return;
     eventTimer=setTimeout(watch,eventDelay);eventDelay=Math.min(20000,eventDelay*2);
@@ -890,7 +956,7 @@ function trimWarm(){
   let retained=0;
   // Newest first. An oversized canvas shouldn't evict every smaller tab.
   for(const [key,view] of [...warm].reverse()){
-    const estimate=(view.frame.contentWindow?.terminalBytes?.()??16*MiB)+5*MiB;
+    const estimate=(view.frame.contentWindow?.terminalBytes?.()??16*MiB)+4*MiB;
     if(retained>=slots||estimate>budget){evict(key);continue}
     retained++;budget-=estimate;
   }
@@ -1022,8 +1088,7 @@ function attachPane(slot,retries=0){
     foreground:()=>view===active,
     decode:p=>framed?output.decode(p):p,
     receive:(bytes,echo,firstReply)=>{
-      received=true;retries=0;
-      frame.contentWindow.receive(bytes,echo,firstReply);
+      return frame.contentWindow.receive(bytes,echo,firstReply);
     },
     invalid:invalidOutput
   });
@@ -1072,6 +1137,7 @@ function attachPane(slot,retries=0){
     foreground:()=>active===view,inputSerial:0,pictures:pictureCache(k),output,engine,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
+    copyText:(text,hit,grid)=>{if(active===view&&visible())return openTerminalCopy(text,hit,grid)},
     openLink:(href,review)=>{if(view.active())openTerminalLink(href,review)},
     projectPath:()=>fileContext(k).path,
     screenshotPrefix:root=>hostPath.join(root,projectFiles.screenshots+'/'),
@@ -1135,6 +1201,7 @@ function attachPane(slot,retries=0){
       releaseScreen();
       view.pauseRecovery();
       ready=false;clearTimeout(expires);
+      frame.contentWindow?.stopTerminalWorker?.();
       clearTimeout(pending);clearTimeout(creditTimer);batches.clear();
       output?.close();ws?.close();
       if(keepScreen&&painted&&frame.contentWindow?.terminalBytes?.()<=48*1024*1024){
@@ -1145,8 +1212,14 @@ function attachPane(slot,retries=0){
       frame.remove();
     },
     message(m){
+      if(m.op==='workerError'){
+        if(warm.get(k)===view){evict(k);return}
+        if(visible())failed('此终端的画面处理已停止，输入已暂停。其他终端仍可使用。');
+        return;
+      }
       if(interrupted||!view.connected()&&!visible())return;
       if(m.op==='credit'&&view.connected()){
+        received=true;retries=0;
         credit+=m.count;
         if(credit>=64*1024)flushCredit();
         else if(!creditTimer)creditTimer=setTimeout(flushCredit,4);
@@ -1265,7 +1338,9 @@ function field(name,value,options){
 // Network HTTP origins may not expose navigator.clipboard. The fallback
 // must execute in the original click, inside the active modal if any.
 async function copyPath(path){
-  if(navigator.clipboard?.writeText)return navigator.clipboard.writeText(path);
+  if(navigator.clipboard?.writeText){
+    try{return await navigator.clipboard.writeText(path)}catch{}
+  }
   const el=node('textarea');
   el.readOnly=true;el.value=path;
   const target=document.activeElement;
@@ -1275,6 +1350,10 @@ async function copyPath(path){
     if(!document.execCommand('copy'))throw Error('无法复制');
   }finally{el.remove();target?.focus({preventScroll:true})}
 }
+get('copyTerminal').onclick=()=>{
+  if(!active?.copyVisible){warn('终端正在加载，请稍后再试');return}
+  active.copyVisible();
+};
 function openTerminalLink(href,review=false){
   if(pageActivity.hidden||document.querySelector('dialog[open]'))return;
   // Terminal output is untrusted. Only Amber's own file endpoint can

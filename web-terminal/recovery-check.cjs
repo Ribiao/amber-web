@@ -8,7 +8,7 @@ async function until(test){
   for(let i=0;i<200;i++){if(test())return;await wait(20)}
   assert.fail('timeout: '+test);
 }
-async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation=false,start=true}={}){
+async function fixture(browser,{phone=false,memory=8,legacy=false,resources=false,realNavigation=false,start=true}={}){
   const page=await browser.newPage({
     viewport:phone?{width:390,height:842}:{width:1200,height:810},
     isMobile:phone,hasTouch:phone,deviceScaleFactor:phone?2.625:1,
@@ -17,7 +17,7 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
   const terminals=Array.from({length:8},(_,i)=>({
     Address:'t'+(i+1),Created:100+i,Title:'shell',Group:'Demo',Program:'cat',State:'live',Folder:'/demo'
   }));
-  const peer={events:[],streams:[],errors:[],inputs:[],lists:0,engines:0,engineDown:false,ignore:new Set()};
+  const peer={samples:0,events:[],streams:[],errors:[],inputs:[],lists:0,engines:0,engineDown:false,ignore:new Set()};
   page.on('pageerror',e=>peer.errors.push(e.message));
   // The emulated clock hides PerformanceNavigationTiming on history loads.
   if(!realNavigation)await page.clock.install();
@@ -38,7 +38,7 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
       assert.equal(route.request().postDataJSON().op,'list');
       peer.lists++;
       if(peer.denied)return route.fulfill({status:403,body:'denied'});
-      return route.fulfill({json:terminals,headers:legacy?{}:{'Amber-Resume':'1'}});
+      return route.fulfill({json:terminals,headers:legacy?{}:{'Amber-Resume':'1','Amber-Resources':resources?'1':'0'}});
     }
     if(!/^[a-z0-9.-]+$/.test(name))return route.abort();
     return route.fulfill({path:path.join(ui,name==='surface'?'surface.html':name)});
@@ -54,7 +54,10 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
         state.key=data.address+'#'+data.created;
         ws.send('"ready"');
       }else if(data.op==='credit')state.credit+=data.count;
-      else if(data.op==='probe'){
+      else if(data.op==='resources'&&channel==='events'&&resources){
+        peer.samples++;
+        ws.send(JSON.stringify({resources:{cpu:12,memory:{used:3*2**30,total:4*2**30},disk:{used:4,total:10}}}));
+      }else if(data.op==='probe'){
         state.checks++;
         if(!peer.ignore.has(channel))ws.send('"alive"');
       }else if(data.op!=='size')peer.errors.push('unexpected '+m);
@@ -76,6 +79,79 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
   }
   if(start)await open(1);
   return {page,peer,open,hide,close,terminals};
+}
+async function resourceBar(browser){
+  const {page,peer,hide,close}=await fixture(browser,{resources:true});
+  await page.waitForFunction(()=>get('hostCPU').textContent.includes('12%'));
+  assert.match(await page.locator('#hostMemory').getAttribute('title'),/3.0 GiB .*4.0 GiB/);
+  assert.equal(await page.locator('#hostDisk b').textContent(),'40%');
+  const before=peer.samples;
+  await page.clock.fastForward(5200);
+  await until(()=>peer.samples>before);
+  assert.equal(peer.lists,1,'sampling must not refresh the workspace');
+  if(process.env.AMBER_NAV_SHOTS)await page.locator('main footer').screenshot({path:path.join(process.env.AMBER_NAV_SHOTS,'resources-footer.png')});
+  await hide(true);
+  const hidden=peer.samples;
+  await page.clock.fastForward(15000);
+  assert.equal(peer.samples,hidden);
+  await hide(false);
+  await until(()=>peer.samples>hidden);
+  await page.setViewportSize({width:730,height:740});
+  await page.locator('#hostUsage').waitFor({state:'hidden'});
+  const narrow=peer.samples;
+  await page.clock.fastForward(12000);
+  assert.equal(peer.samples,narrow);
+  await close();
+  const phone=await fixture(browser,{phone:true,resources:true});
+  await phone.page.setViewportSize({width:1100,height:540});
+  await phone.page.clock.fastForward(12000);
+  assert.equal(phone.peer.samples,0);
+  await phone.close();
+  console.log('PASS desktop resource bar, background, narrow and touch suppression');
+}
+async function workerIsolation(browser){
+  const {page,peer,open,close}=await fixture(browser,{phone:true,start:false,realNavigation:true});
+  const marker='synthetic-private-terminal-output';
+  let leaked=false;
+  page.on('request',r=>{if((r.url()+(r.postData()||'')).includes(marker))leaked=true});
+  page.on('console',m=>{if(m.text().includes(marker))leaked=true});
+  const created=page.waitForEvent('worker');
+  await open(1);
+  const target=await created;
+  // Block the actual parser thread after startup. No test hooks in the app.
+  await target.evaluate(()=>{
+    const handle=self.onmessage;
+    self.onmessage=e=>{
+      if(e.data.op==='write')for(;;){}
+      handle(e);
+    };
+  });
+  const first=peer.streams[0];
+  first.ws.send(Buffer.from(marker));
+  await wait(120);
+  await open(2);
+  const second=peer.streams[1];
+  second.ws.send(Buffer.from(marker));
+  await until(()=>second.credit===marker.length);
+  await page.evaluate(()=>active.typeText('ok'));
+  await until(()=>peer.inputs.length===1);
+  await open(1);
+  await page.waitForFunction(()=>!active&&document.body.innerText.includes('输入已暂停'));
+  assert.equal(first.credit,0,'no credit for unprocessed data');
+  assert.equal(peer.streams.length,2,'no reconnect loop');
+  await until(()=>!page.workers().includes(target));
+  assert.equal(page.workers().length,1,'only the stalled worker is gone');
+  await page.getByRole('button',{name:'重新连接',exact:true}).click();
+  await page.waitForFunction(()=>active?.active());
+  await open(2);
+  second.ws.send(Buffer.from('again'));
+  await until(()=>second.credit===marker.length+5);
+  assert.equal(peer.streams.length,3,'sibling retained its original stream');
+  assert.deepEqual(peer.inputs,['ok']);
+  assert.equal(leaked,false);
+  assert.equal(await page.evaluate(s=>JSON.stringify([localStorage,sessionStorage]).includes(s),marker),false);
+  await close();
+  console.log('PASS stalled worker isolation, credit, explicit retry, sibling input and output privacy');
 }
 async function engineRecovery(browser){
   const {page,peer,open,close}=await fixture(browser,{start:false});
@@ -340,6 +416,8 @@ async function historyReturn(browser){
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
   try{
+    await workerIsolation(browser);
+    await resourceBar(browser);
     await engineRecovery(browser);
     await cache(browser,false,8,5);await cache(browser,true,4,3);await cache(browser,true,2,1);
     await recovery(browser,false);await recovery(browser,true);

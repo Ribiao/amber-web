@@ -202,7 +202,7 @@ function createKittyGraphics(term, invalidate, reply) {
     if (o.C!==1 && !virtual && !parent) {
       const down = Math.min(term.rows-1-origin.y,rows);
       const right = Math.min(term.cols-1-origin.x,cols);
-      term.write((down>0 ? '\x1b['+down+'B' : '')+(right>0 ? '\x1b['+right+'C' : ''));
+      cursorMove=((down>0 ? '\x1b['+down+'B' : '')+(right>0 ? '\x1b['+right+'C' : ''));
     }
     if (virtual && image.bitmap) save(image);
     changed();
@@ -303,7 +303,7 @@ function createKittyGraphics(term, invalidate, reply) {
     } catch (e) { answer(o, typeof e==='string' ? e : invalid); }
   }
 
-  let margins=null;
+  let margins=null, cursorMove;
   // Track screen-relative positions. History growth on the main screen
   // moves positions above row zero. Scrolling within DECSTBM or the alternate
   // screen never contributes additional scrollback.
@@ -320,12 +320,12 @@ function createKittyGraphics(term, invalidate, reply) {
     });
     if (moved) { prune(); changed(); }
   }
-  function text(bytes) {
+  function* text(bytes) {
     if (!bytes.length) return;
     if (cache?.virtual && bytes.indexOf(0xf4)>=0) {
       restoreVirtual();
     }
-    if (!tiles.length) { term.write(bytes); return; }
+    if (!tiles.length) { yield bytes; return; }
     if (hasVirtual) dirty=true;
     const here=alt();
     const first=margins?.first ?? 0, last=margins?.last ?? term.rows;
@@ -335,18 +335,18 @@ function createKittyGraphics(term, invalidate, reply) {
       let start=0;
       while (start<bytes.length) {
         const lf=bytes.indexOf(10,start);
-        if (lf<0) { term.write(bytes.subarray(start)); break; }
-        if (lf>start) term.write(bytes.subarray(start,lf));
+        if (lf<0) { yield bytes.subarray(start); break; }
+        if (lf>start) yield bytes.subarray(start,lf);
         let end=lf+1;
         while (bytes[end]===10) end++;
         const y=cursor().y;
-        term.write(bytes.subarray(lf,end));
+        yield bytes.subarray(lf,end);
         if (y>=first && y<last) shift(first,last,-Math.max(0,y+end-lf-last+1));
         start=end;
       }
       return;
     }
-    term.write(bytes);
+    yield bytes;
     if (!restricted) {
       const delta=term.getScrollbackLength()-before;
       if (delta>0) shift(0,last,-delta,true);
@@ -363,7 +363,7 @@ function createKittyGraphics(term, invalidate, reply) {
       if (!images.has(id)) try { restore(id,true); } catch { cache.forget(id); }
     }
   }
-  function control(sequence,bytes) {
+  function* control(sequence,bytes) {
     if (sequence==='2J') remove({d:'a'});
     if (sequence==='3J') {
       tiles=tiles.filter(t=>t.alt || t.virtual || t.parent || t.top+t.rows>0);
@@ -388,7 +388,7 @@ function createKittyGraphics(term, invalidate, reply) {
     }
     if (sequence==='IND' && cursor().y===last-1) shift(first,last,-1,!alt() && first===0 && last===term.rows);
     if (sequence==='RI' && cursor().y===first) shift(first,last,1);
-    term.write(bytes);
+    yield bytes;
     if (switchScreen) {
       margins=null;
       if (!alt()) {
@@ -398,21 +398,22 @@ function createKittyGraphics(term, invalidate, reply) {
       changed();
     }
   }
+  // A placement may depend on the cursor after preceding text. Advance
+  // the same decoder only once the owning VT has consumed that text.
   function write(bytes, done) {
-    // In the pinned Ghostty Web build term.write consumes its whole input
-    // synchronously. We own partial escapes (copies) and image downloads.
-    // Confirm consumption only after parsing succeeds, independently of the
-    // next display refresh. Otherwise a full HC window waits a whole frame.
-    consume(bytes);
+    for(const part of consume(bytes)) term.write(part);
     queueMicrotask(done);
   }
-  function consume(bytes) {
+  async function writeAsync(bytes) {
+    for(const part of consume(bytes)) await term.write(part);
+  }
+  function* consume(bytes) {
     // The normal output path does not construct strings or touch the grid.
     if (!carry && !discard && !images.size && !partial && (bytes.indexOf(ESC)===-1 ||
         (bytes.indexOf(95)<0 && bytes.indexOf(114)<0 && bytes[bytes.length-1]!==ESC &&
          !bytes.subarray(-20).includes(ESC) && bytes.indexOf(0xf4)<0))) {
       if (cache?.virtual && bytes.indexOf(0xf4)>=0) restoreVirtual();
-      return term.write(bytes);
+      return yield bytes;
     }
     if (carry) {
       const joined = new Uint8Array(carry.length+bytes.length);
@@ -432,10 +433,10 @@ function createKittyGraphics(term, invalidate, reply) {
       i = bytes.indexOf(ESC,i);
       if (i < 0) break;
       if (i+1 === bytes.length || (bytes[i+1]===95 && i+2===bytes.length)) {
-        text(bytes.subarray(start,i)); hold(i); break;
+        yield* text(bytes.subarray(start,i)); hold(i); break;
       }
       if (bytes[i+1]===95 && bytes[i+2]===71) {
-        text(bytes.subarray(start,i));
+        yield* text(bytes.subarray(start,i));
         const end = bytes.indexOf(ESC,i+3);
         if (end < 0 || end+1 === bytes.length) {
           if (bytes.length-i <= 5120) hold(i);
@@ -445,17 +446,18 @@ function createKittyGraphics(term, invalidate, reply) {
         if (bytes[end+1] !== 92) { partial = null; start = i = end; continue; }
         if (end-i <= 5120) command(decoder.decode(bytes.subarray(i+3,end)));
         else partial = null;
+        if (cursorMove) { yield cursorMove; cursorMove=null; }
         start = i = end+2;
         continue;
       }
       if (images.size || partial || bytes[i+1]===91 || bytes[i+1]===99) {
         const kind=bytes[i+1];
         if (kind===99) {
-          text(bytes.subarray(start,i)); clear(); margins=null; cache?.reset(); start=i;
+          yield* text(bytes.subarray(start,i)); clear(); margins=null; cache?.reset(); start=i;
         } else if (kind===91) {
           let j=i+2;
           while (j<bytes.length && j-i<24 && bytes[j]>=0x30 && bytes[j]<=0x3f) j++;
-          if (j===bytes.length) { text(bytes.subarray(start,i)); hold(i); break; }
+          if (j===bytes.length) { yield* text(bytes.subarray(start,i)); hold(i); break; }
           const final=bytes[j];
           // Avoid string allocation for SGR, cursor addressing and text.
           if (final===114 || (images.size || partial) &&
@@ -463,20 +465,20 @@ function createKittyGraphics(term, invalidate, reply) {
                ((final===104 || final===108) && bytes[i+2]===63))) {
             const sequence=decoder.decode(bytes.subarray(i+2,j+1));
             if (/^(?:[23]J|\?(?:47|1047|1049)[hl]|\d*(?:;\d*)?r|\d*[STLM])$/.test(sequence)) {
-              text(bytes.subarray(start,i));
-              control(sequence,bytes.subarray(i,j+1));
+              yield* text(bytes.subarray(start,i));
+              yield* control(sequence,bytes.subarray(i,j+1));
               start=i=j+1; continue;
             }
           }
         } else if (tiles.length && (kind===68 || kind===77 || kind===69)) {
-          text(bytes.subarray(start,i));
-          control(kind===77?'RI':'IND',bytes.subarray(i,i+2));
+          yield* text(bytes.subarray(start,i));
+          yield* control(kind===77?'RI':'IND',bytes.subarray(i,i+2));
           start=i=i+2; continue;
         }
       }
       i++;
     }
-    text(bytes.subarray(start));
+    yield* text(bytes.subarray(start));
   }
 
   function unmount() {
@@ -571,7 +573,7 @@ function createKittyGraphics(term, invalidate, reply) {
       if (!t.alt && !t.parent && !t.virtual) t.top-=delta;
     if (tiles.length) changed();
   }
-  return {write,prepare,paint,hit,preview,resize,under:y=>below.get(y),
+  return {write,writeAsync,prepare,paint,hit,preview,resize,under:y=>below.get(y),
     retainedBytes:()=>4*pixels + pendingBytes + (partial?.length || 0) + (carry?.byteLength || 0) +
       (layer ? 4*layer.width*layer.height : 0),
     dispose() { disposed=true; clear(); unmount(); carry=null; visible=[]; below.clear(); }};

@@ -78,6 +78,7 @@ function desktopIME(term,el){
 // changes and scrollback. The bundled JS wrapper exposes only a boolean ID.
 // A malformed explicit target must never fall back to its visible label.
 function cellLink(grid,row,col){
+  if(grid.linkAt)return grid.linkAt(row,col);
   const api=grid.exports;
   if(!api?.amber_link_at)return null;
   const length=api.amber_link_at(grid.handle,row,col,0,0);
@@ -180,6 +181,18 @@ window.amberTerminal = {
   isLink(term,col,row){
     return !!owner.openLink&&!!targetAt(term,col,row)?.href;
   },
+  copyAt(term,row,col=0){
+    if(!owner.copyText)return owner.warn?.('请重新加载网页以使用复制功能');
+    const first=term.getScrollbackLength()-Math.floor(term.getViewportY());
+    const point=row==null?null:{absoluteRow:first+row,col};
+    const glyphs=[];
+    try{
+      const {text,hit}=terminalTextRange(term,{absoluteRow:first,col:0},
+        {absoluteRow:first+term.rows-1,col:term.cols-1},point,glyphs);
+      return owner.copyText(text,hit<0?null:hit,{glyphs,cols:term.cols,rows:term.rows,
+        canvas:term.renderer.getCanvas(),row,col});
+    }catch{owner.warn('无法读取屏幕，请重新加载网页后再试')}
+  },
   activateAt(term,col,row){
     const target=targetAt(term,col,row);
     if(!target)return false;
@@ -194,7 +207,8 @@ window.amberTerminal = {
     if(owner.active())owner.tools()?.tap(point,owner);
   },
   touchMode,
-  engine:owner.engine,
+  // Frames opened by an older workspace still use an isolated parser.
+  engine:owner.engine || WebAssembly.compileStreaming(fetch('ghostty-vt.wasm'+new URL(document.currentScript.src).search)),
   pictures:owner.pictures,
   active:owner.active,
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,
@@ -230,6 +244,7 @@ window.amberTerminal = {
     });
   },
   bindDesktop(term, input, openKeyboard) {
+    owner.copyVisible=()=>window.amberTerminal.copyAt(term);
     const keys=terminalKeys(term,window.GhosttyWeb.KeyEncoderOption);
     owner.encode=(code,mods)=>keys.encode(code,...mods);
     owner.typeText=text=>{if(owner.active())input(text)};

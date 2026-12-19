@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"amber/hc"
+	"amber/internal/access"
 	"amber/internal/projectfs"
 	"amber/internal/update"
 	"amber/internal/workspacefs"
@@ -21,6 +22,8 @@ import (
 )
 
 type server struct {
+	auth                            *access.Manager
+	external                        bool
 	allow                           func(string) bool
 	host, bin, session, share, apps string
 	folders                         workspacefs.Browser
@@ -256,6 +259,7 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		// Older servers close unknown control messages. Advertise support
 		// on the list request that precedes both kinds of WebSocket.
 		w.Header().Set("Amber-Resume", "1")
+		w.Header().Set("Amber-Resources", "1")
 	}
 	json.NewEncoder(w).Encode(result)
 }
@@ -285,8 +289,21 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 			for {
 				kind, data, err := ws.Read(ctx)
 				var msg struct{ Op string }
-				if err != nil || kind != websocket.MessageText || json.Unmarshal(data, &msg) != nil ||
-					msg.Op != "probe" || replyProbe(ctx, ws) != nil {
+				if err != nil || kind != websocket.MessageText || json.Unmarshal(data, &msg) != nil {
+					return
+				}
+				switch msg.Op {
+				case "probe":
+					err = replyProbe(ctx, ws)
+				case "resources":
+					sample := hostResources.sample(time.Now(), readResources)
+					write, stop := context.WithTimeout(ctx, 5*time.Second)
+					err = wsjson.Write(write, ws, map[string]resources{"resources": sample})
+					stop()
+				default:
+					return
+				}
+				if err != nil {
 					return
 				}
 			}

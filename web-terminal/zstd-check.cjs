@@ -110,8 +110,9 @@ async function createPage(browser,touch=false,query='',configure){
       }
       f.receive=(bytes,...hints)=>{
         ws.received.push(new Uint8Array(bytes));ws.receivedSize+=bytes.length;
-        receive(bytes,...hints);
+        const completion=receive(bytes,...hints);
         ws.observe?.(bytes);
+        return completion;
       };
     };
     window.contents=ws=>{

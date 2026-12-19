@@ -20,8 +20,8 @@ build=$(plutil -extract build raw "$temp/version.json")
 (cd ../.. && amber_web_licenses "$res")
 cp amber-web.example.toml "$res/"
 for px in 16 32 128 256 512; do
-    sips -s format png -z "$px" "$px" ../../internal/desktop/ui/amber.svg --out "$temp/Amber.iconset/icon_${px}x${px}.png" >/dev/null
-    sips -s format png -z "$((px*2))" "$((px*2))" ../../internal/desktop/ui/amber.svg --out "$temp/Amber.iconset/icon_${px}x${px}@2x.png" >/dev/null
+    sips -s format png -z "$px" "$px" launcher.svg --out "$temp/Amber.iconset/icon_${px}x${px}.png" >/dev/null
+    sips -s format png -z "$((px*2))" "$((px*2))" launcher.svg --out "$temp/Amber.iconset/icon_${px}x${px}@2x.png" >/dev/null
 done
 iconutil -c icns "$temp/Amber.iconset" -o "$res/Amber.icns"
 cat > "$out/Info.plist" <<PLIST

@@ -54,7 +54,9 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
           // Keep a scalar reference. Comparing two batched canvases would
           // miss even a one-pixel error in the spacing of a long run.
           data = `
-            window.amberTerminal={postMessage(){},bindDesktop(t){window.term=t}};
+            window.amberTerminal={
+              engine:window===parent.frames[0]?WebAssembly.compileStreaming(fetch('/ghostty-vt.wasm')):undefined,
+              postMessage(){},bindDesktop(t){window.term=t}};
             const canvas=HTMLCanvasElement.prototype,context=canvas.getContext;
             canvas.getContext=function(type,options){
               return context.call(this,type,type==='2d'?{...options,willReadFrequently:${readback}}:options);
@@ -91,7 +93,7 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
         const frame = async (label, action) => {
           for (const w of [a, b])
             if (typeof action === 'function') action(w);
-            else for (const chunk of [action].flat()) w.receive(seq(chunk));
+            else for (const chunk of [action].flat()) await w.receive(seq(chunk));
           await raf();
           let ref = b.term,
             ctx = ref.renderer.ctx;
@@ -197,7 +199,7 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
 
         await frame('seed2', wipe + lines(t.rows, 'ABC '));
         const old = pixels(a);
-        for (const w of [a, b]) w.receive(seq('\x1b[?2026h\x1b[H\x1b[2JHALF'));
+        for (const w of [a, b]) await w.receive(seq('\x1b[?2026h\x1b[H\x1b[2JHALF'));
         await raf();
         await new Promise((resolve) => setTimeout(resolve, 70));
         const next = pixels(a);
@@ -205,7 +207,7 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
         await frame('finish', '\x1b[?2026l');
         const completed = pixels(a);
         out.committed = completed.some((x, i) => old[i] !== x);
-        for (const w of [a, b]) w.receive(seq('\x1b[?2026h\x1b[H\x1b[2JTIMEOUT'));
+        for (const w of [a, b]) await w.receive(seq('\x1b[?2026h\x1b[H\x1b[2JTIMEOUT'));
         await new Promise((resolve) => setTimeout(resolve, 240));
         await raf();
         out.timeout = pixels(a).some((x, i) => x !== completed[i]);

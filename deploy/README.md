@@ -1,6 +1,6 @@
 # Amber Web 部署与回滚
 
-适用于 Amber Web 0.12.0 的部署方式。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
+适用于 Amber Web 1.0.0 的部署方式。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
 
 ## 交给部署工具或 AI 的步骤
 
@@ -9,7 +9,49 @@
 3. 按下文安装或重启。端口冲突先定位占用者，选择其他空闲端口时同步更新书签、Android 和 NetBird 策略。不要直接终止占用端口的未知进程。
 4. 分别验收本机和另一台已连接的设备。记录实际网址、配置路径、服务版本和回退方式。如果没有在线对端，明确记录远程链路待验。无需改 HC 官方协议、安装 SSH 服务或启动旧版 7822 Agent。
 
-**访问权限跟随运行账号。** 浏览器没有单独的登录界面。本机进程及获准访问的 NetBird 对端都能操作终端，读写账号可访问的数据，包括隐藏文件。设置 NetBird 策略时仅放行可信设备到服务端口。本服务使用 HTTP 和 WebSocket，请勿将其反向代理至其他网络。
+**访问权限跟随运行账号。** 默认两个入口都免登录。本机进程及获准访问的 NetBird 对端都能操作终端，读写账号可访问的数据，包括隐藏文件。设置 NetBird 策略时仅放行可信设备到服务端口。免登录入口使用 HTTP 和 WebSocket，严禁向其他网络转发。
+
+## 独立扫码入口
+
+默认关闭。以下配置适用于只有 HTTPS 域名的单机部署，未启用本机或 NetBird 免登录端口。混合部署可恢复默认 `listen.addresses`，两个端口必须不同。仅使用一个实例管理同一份配置。
+
+```toml
+[listen]
+addresses = []
+
+[external]
+enabled = true
+port = 1470
+origin = "https://amber.example.com"
+session_hours = 4
+```
+
+反向代理和 Amber 运行在同一台机器。为专用域名配置有效 TLS，在 HTTPS 虚拟主机中加入下面的 Nginx 配置。来源必须和地址栏完全一致，不带路径、尾斜线或默认端口。非标准端口要保留在 Host 中。不要缓存响应或记录敏感请求、凭据和下载地址。
+
+```nginx
+location = /auth/control { return 404; }
+location / {
+    proxy_pass http://127.0.0.1:1470;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Amber-Control "";
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 1d;
+    proxy_buffering off;
+    client_max_body_size 512M;
+    access_log off;
+}
+```
+
+1. 运行 `amber-web --check-config`，启动服务并检查 `amber-web --status` 的 `external` 字段。未登录访问 HTTPS 首页应显示扫码界面，访问 `/version.json` 应返回 401。首次配对前网页不能自助注册。
+2. 在运行服务的账号下，通过可信终端或 SSH 执行 `amber-web auth setup`。自定义路径时在命令后附加 `-config /path/to/amber-web.toml`。用 Amber Android 的「扫码与设备」扫描配对码，核对域名。一次性配对码五分钟内有效，重新签发会替换上一次。请勿录屏、转发或把配对码留在日志里。
+3. 电脑访问 HTTPS 首页，用已绑定手机扫描两分钟内有效的登录码，核对域名和六位数字再确认。配合 Android 0.21.8，已绑定手机会先请求预览，网页显示「已扫码」。此时尚未登录。拒绝请求或用倒计时旁的换码按钮更换二维码后，旧码失效。登录有效期为 1 至 24 个整小时，默认 4 小时，刷新或重开浏览器不会续期。离开公用电脑前请主动退出。服务重启后重新扫码，HC 任务独立运行。
+4. 从工作区侧栏「设备」或「设置 → 关于 → 安全与访问」管理会话和设备。公网网页需用已绑定手机单独批准添加、移除和重置操作。免登录入口拥有管理权限。重置会移除所有设备、撤销所有会话并显示新配对码。丢失所有手机时通过 SSH 执行 `amber-web auth reset --confirm`。移除设备还需检查独立的 NetBird 放行策略。
+5. 服务将设备公钥、名称和标识持久化在配置文件旁的 `amber-web.toml.auth/devices.json`。保留配置、该私有目录和相同 HTTPS 来源即可保留配对。请勿公开此目录或还原包含已撤销设备的过期备份。`control` 是每次启动更新的本机管理凭据。认证记录损坏会阻止启动，缺失时外部入口保持未配对。升级前先确认新版支持当前配置。
+
+所有设备平权。持有 Shell 的人可以修改相同系统账号管理的文件和认证记录。只给互相信任的操作者授权。公共服务器建议仅启用独立扫码入口，避免其他本机进程通过免登录入口进入工作区。
 
 ## 监听配置
 
@@ -23,7 +65,7 @@ port = 1469
 
 | 配置项 | 含义 |
 | --- | --- |
-| `listen.addresses` | 必填的非空数组。`localhost` 与 `127.0.0.1` 都表示同一个 IPv4 回环套接字，只写一个。`netbird` 从系统 NetBird 客户端和活动隧道网卡获取 IPv4。只需要一种入口时删去另一项 |
+| `listen.addresses` | 仅开启独立扫码入口时可以设为空数组。`localhost` 与 `127.0.0.1` 都表示同一个 IPv4 回环套接字，只写一个。`netbird` 从系统 NetBird 客户端和活动隧道网卡获取 IPv4。只需要一种入口时删去另一项 |
 | 固定远程 IP | 把 `"netbird"` 换成本机实际 IP，例如 `"100.64.0.23"`。必须属于当前活动的 NetBird 网卡，地址不符时不会改绑其他网卡。仅支持回环和已确认的 NetBird IPv4，不接受 `0.0.0.0`、普通局域网或 IPv6 通配地址 |
 | `listen.port` | 1 到 65535 的整数，缺省 1469。两个入口使用同一端口。建议选择当前账号能绑定且两侧均空闲的端口 |
 | `listen.peer` | 可选，只允许一个指定的已连接 NetBird 对端，例如 `"100.64.0.25"`。不填时按已连接节点和 NetBird 组网策略放行。仅适用于远程入口 |
@@ -60,7 +102,7 @@ Windows、macOS 和 Linux 打包脚本共用 [构建参数](../tunnel/cmd/amber-
 以下示例在 CI 中用发布标签、统一构建编号和提交 ID 替换示例值。打包不涉及网络凭据或目标机 TOML。macOS 包从实际编译出的程序生成 Info.plist。Linux 包清除归档者、组和扩展属性，使用压缩后的最终文件生成校验值。
 
 ```sh
-export AMBER_VERSION=v0.12.0 AMBER_BUILD=40
+export AMBER_VERSION=v1.0.0 AMBER_BUILD=50
 export AMBER_COMMIT="$(git rev-parse --verify HEAD)"
 
 # 生成 Windows x64 发布包，打包脚本需要 Python 3
