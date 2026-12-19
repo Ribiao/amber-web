@@ -21,6 +21,7 @@ import (
 // (for example a local screenshot) must not get copied into a Go binary.
 //
 //go:embed ui/index.html ui/amber.svg ui/app.js ui/app.css ui/workspaces.js
+//go:embed ui/panes.js ui/pane-ui.js ui/panes.css
 //go:embed ui/keys.js ui/keys.css ui/key-editor.js ui/settings.js ui/settings.css ui/updates.js
 //go:embed ui/images.js ui/file-client.js ui/files.js ui/files.css ui/folders.js ui/folders.css
 //go:embed ui/terminal-stream.js ui/terminal-batch.js ui/zstd.wasm ui/LICENSE-zstd

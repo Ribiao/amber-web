@@ -45,6 +45,7 @@ amber-web.*.toml
 !amber-web.example.toml
 applied.toml
 applied.toml.*
+panes-*-*.json
 dist.path
 *.sqlite
 *.sqlite3

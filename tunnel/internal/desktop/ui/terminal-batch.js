@@ -1,12 +1,12 @@
 'use strict';
 // A scheduler belongs to one attachment. Queued lengths and credit refer to
 // original terminal bytes, including while a Zstd block is still compressed.
-window.createTerminalBatcher=function({visible,decode,receive,invalid}){
+window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receive,invalid}){
   const KiB=1024,step=8*KiB,maxSlice=128*KiB,frameCap=256*KiB;
   const queue=[];
   let head=0,backlog=0,scratch,tail,scheduled=null,commitUntil=0;
   let lastWrite=-Infinity,echoUntil=0,echoParts=0,gestureUntil=0;
-  let bulkUntil=0,collectUntil=0;
+  let bulkUntil=0,collectUntil=0,coalesce=null;
   let interval=1000/60,lastFrame,spent=0,submitted=0,cost=0;
   let limitBytes=frameCap,paintMs=null;
   const now=()=>performance.now();
@@ -62,6 +62,9 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
   // cost to share the deadline between parsing and painting. Preserve at
   // least a fifth of a frame for input/compositing, more during gestures.
   function budget(at,delay=0){
+    // Leave time for the foreground even when three other producers
+    // saturate their credit windows in the very same animation frame.
+    if(!foreground())return Math.min(2,interval*.12);
     if(at<gestureUntil)return interval*.18;
     const cap=limitBytes===frameCap||paintMs===null?Math.min(7,interval*.4):Math.min(10,interval*.6);
     // Other callbacks may have spent much of this frame before our turn.
@@ -121,7 +124,11 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     }
     return true;
   }
+  function releaseDelay(){
+    if(coalesce!==null){clearTimeout(coalesce);coalesce=null}
+  }
   function schedule(){
+    releaseDelay();
     if(scheduled===null&&backlog&&visible())scheduled=requestAnimationFrame(drain);
   }
   function drain(stamp){
@@ -160,6 +167,16 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     if(!visible())return;
     if(scheduled!==null&&backlog<step&&!echoUntil)return;
     const at=now();
+    // Unfocused panes have no idle tick. Collect only small bursts and
+    // never wait on the first screen, a scroll, or a large credit window.
+    // Decode in order in drain(), including compressed fragments.
+    if(!foreground()&&lastWrite!==-Infinity&&at>=gestureUntil){
+      if(backlog>=32*KiB||at-lastWrite>=160)schedule();
+      else if(coalesce===null&&scheduled===null)
+        coalesce=setTimeout(schedule,160-(at-lastWrite));
+      return;
+    }
+    releaseDelay();
     const idle=scheduled===null&&at-lastWrite>=interval-1;
     if(idle){spent=submitted=0;limitBytes=frameCap}
     const ms=budget(at);
@@ -195,6 +212,7 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     commitUntil=0;
   }
   function pause(){
+    releaseDelay();
     if(scheduled!==null)cancelAnimationFrame(scheduled);
     scheduled=null;lastFrame=undefined;lastWrite=-Infinity;limitBytes=frameCap;paintMs=null;
     spent=submitted=gestureUntil=echoUntil=echoParts=commitUntil=bulkUntil=collectUntil=0;
@@ -214,5 +232,5 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
       echoParts=backlog<=4096&&length>0&&length<=64?3+Math.min(inFlight,3):0;
       echoUntil=echoParts?at+350:0;
     },
-    gesture(){collectUntil=0;limitBytes=frameCap;gestureUntil=now()+130}};
+    gesture(){collectUntil=0;limitBytes=frameCap;gestureUntil=now()+130;if(coalesce!==null)schedule()}};
 };

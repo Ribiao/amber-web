@@ -1,6 +1,11 @@
 // One renderer per attachment. The parent owns the socket, not this frame.
 'use strict';
 const owner = parent.surfaceFor(window);
+window.setPaneFocus=selected=>document.documentElement.classList.toggle('unfocusedPane',!selected);
+window.setPaneFocus(owner.foreground?.()!==false);
+// Select on the down event, ahead of Ghostty's selection, link, touch
+// and IME handlers. Hover and incidental iframe focus must never select.
+if(owner.select)document.addEventListener('pointerdown',owner.select,{passive:true,capture:true});
 // Leave room for a selection or a drag, even before the viewport moves.
 if(owner.gesture)document.addEventListener('pointerdown',owner.gesture,{passive:true,capture:true});
 const touchMode=owner.touchMode??matchMedia('(pointer:coarse)').matches;
@@ -236,6 +241,11 @@ window.amberTerminal = {
       if(term.textarea.readOnly||document.activeElement!==term.textarea)openKeyboard();
     };
     window.addEventListener('focus',()=>requestAnimationFrame(owner.focus));
+    // Ghostty temporarily focuses the grid for mouse selection. Restore
+    // the native editor on release, before a fast IME commit can arrive.
+    window.addEventListener('mouseup',e=>{
+      if(e.button===0&&el.contains(e.target))owner.focus();
+    });
     document.addEventListener('mouseup',()=>requestAnimationFrame(owner.focus),true);
     // Floating controls commit on pointerup. Without cancelling the
     // compatibility tap, Android retargets a second click to the *new*
@@ -281,10 +291,11 @@ window.amberTerminal = {
     }, true);
     document.addEventListener('dragover',e=>{
       e.preventDefault();
-      e.dataTransfer.dropEffect=owner.active()&&e.dataTransfer.types.includes('Files')?'copy':'none';
+      e.dataTransfer.dropEffect=e.dataTransfer.types.includes('Files')?'copy':'none';
     });
     document.addEventListener('drop',e=>{
       e.preventDefault();
+      if(e.dataTransfer?.files?.length)owner.select?.();
       if(owner.active())owner.tools()?.receiveFiles?.(e.dataTransfer,owner,'drop');
     });
     if(!touchMode)return desktopIME(term,el);

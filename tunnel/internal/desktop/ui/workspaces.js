@@ -47,20 +47,24 @@ function startDirectory(name){
   // Old workspaces with no explicit path keep their previous default.
   return spaces.directory(name)||(name==='默认'?'':rows.find(t=>group(t)===name)?.Folder||'');
 }
-function newTab(space='默认'){
+function newTab(space='默认',split=null){
   if(!loaded)return;
-  modal('新建终端','启动',async()=>{
+  modal(!split?'新建终端':split.side==='right'?'向右新建终端':'向下新建终端','启动',async()=>{
     const chosen=workspace.value;
     let path=folder.value.trim();
     if(path&&(path===spaces.directory(chosen)||path.startsWith('~')))path=(await directoryClient.check(path)).path;
+    if(split&&(paneSpace(split.key)!==chosen||!layout.open.includes(split.key)||
+       panes.members(split.key).length>=terminalPanes.max))throw Error('原分屏已改变，请重新选择窗格');
     const t=await api({op:'new',program:program.value,folder:path});
     revision++;layout.prefs[id(t)]={group:chosen};
     if(!find(id(t)))rows.push(t);
-    openTab(t);queueRefresh();
+    if(!split||!joinPane(id(t),split.key,split.side))openTab(t);
+    queueRefresh();
   });
   const program=field('程序','shell',['shell','codex','claude']);
   const workspace=field('工作区',space,groups());
-  const folder=pathField('起始目录',startDirectory(space),'留空使用默认目录');
+  if(split)workspace.disabled=true;
+  const folder=pathField('起始目录',split&&find(split.key)?.Folder||startDirectory(space),'留空使用默认目录');
   workspace.onchange=()=>{folder.value=startDirectory(workspace.value);folder.removeAttribute('title')};
 }
 function editGroup(old,moveKey){

@@ -11,7 +11,7 @@ body{margin:0;position:fixed;inset:0;background:#121619;color:#edece9;display:fl
 #term::after{content:"";position:absolute;right:3px;top:var(--thumb-pos,0%);transform:translateY(calc(0% - var(--thumb-pos,0%)));height:var(--thumb-size,0px);width:3px;border-radius:2px;background:#c5d0d666;pointer-events:none}
 #term canvas{display:block;touch-action:none;cursor:text}
 #term:empty::before{content:"正在加载 Ghostty…";position:absolute;top:44%;width:100%;text-align:center;color:#dbb994}
-[hidden]{display:none!important}
+[hidden],.unfocusedPane #dock{display:none!important}
 /* The control strip owns the anchor. Opening a tray never moves a control
    under the user's thumb or replaces it with a terminal key. */
 #dock{position:absolute;right:9px;top:clamp(58px,var(--anchor,54%),calc(100% - 8px));transform:translate(var(--slide,0px),-100%);width:min(366px,calc(100% - 18px));z-index:2;pointer-events:none;display:flex;justify-content:flex-end;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}

@@ -28,6 +28,7 @@ type server struct {
 	control                         control
 	updates                         *update.Manager
 	events                          eventHub
+	panes                           *PaneGroups
 }
 type action struct {
 	Op, Address, Program, Folder, Text string
@@ -213,12 +214,39 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", 405)
 		return
 	}
-	var a action
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&a) != nil {
+	var req struct {
+		action
+		IncludePanes bool
+		Change       *paneChange
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req) != nil {
 		http.Error(w, "请求格式错误", 400)
 		return
 	}
+	a := req.action
+	if a.Op == "panes" {
+		if s.panes == nil || req.Change == nil {
+			http.Error(w, "不支持此分屏操作", 400)
+			return
+		}
+		// Use the normal HC listing for generation checks. Layout changes
+		// are Amber-only and must never become HC control messages.
+		a = action{Op: "list"}
+	}
 	result, err := s.request(r.Context(), a)
+	if err == nil && s.panes != nil && a.Op == "list" && (req.Op == "panes" || req.IncludePanes) {
+		var change *paneChange
+		if req.Op == "panes" {
+			change = req.Change
+		}
+		var groups [][]string
+		groups, err = s.panes.snapshot(result.([]tab), change)
+		if change != nil {
+			result = true
+		} else {
+			result = map[string]any{"tabs": result, "groups": groups}
+		}
+	}
 	if err != nil {
 		http.Error(w, err.Error(), 409)
 		return
@@ -265,20 +293,26 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 		}()
 		events, unsub := s.subscribe()
 		defer unsub()
+		changed := s.panes.watch()
 		for {
+			var msg signal
+			var ok bool
 			select {
 			case <-ctx.Done():
 				return
-			case msg, ok := <-events:
+			case <-changed:
+				changed = s.panes.watch()
+				msg = signal{"", "panes"}
+			case msg, ok = <-events:
 				if !ok {
 					return
 				}
-				write, stop := context.WithTimeout(ctx, 5*time.Second)
-				err := wsjson.Write(write, ws, msg)
-				stop()
-				if err != nil {
-					return
-				}
+			}
+			write, stop := context.WithTimeout(ctx, 5*time.Second)
+			err := wsjson.Write(write, ws, msg)
+			stop()
+			if err != nil {
+				return
 			}
 		}
 	}

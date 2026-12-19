@@ -45,16 +45,32 @@ window.keyTools=(()=>{
     }
     get('attach').hidden=!config.attach;
     get('tools').hidden=!target||compose.hidden;
+    placeDraft();
     if(active?.active())active.frame.contentWindow.setDraftState?.(!compose.hidden,!!draft.value);
+  }
+  function placeDraft(){
+    if(compose.hidden||!online())return;
+    const tools=get('tools'),parent=tools.parentElement,w=parent.clientWidth;
+    const body=mounted.size>1&&active.slot.body;
+    // The editor remains in the parent document so the IME never has to
+    // migrate. Re-anchor only for a different pane or layout, not an IME
+    // animation changing the height of a phone's single terminal.
+    const area=body&&body.getBoundingClientRect();
+    const stamp=area?[w,area.x,area.y,area.width,area.height].join(','):String(w);
+    if(!w||tools.dataset.width===stamp)return;
+    tools.dataset.width=stamp;
+    const rect=parent.getBoundingClientRect();
+    const limit=area?Math.max(220,area.width-12):w;
+    const center=area?area.left-rect.left+area.width/2:w/2;
+    const inset=Math.min(w/2,limit/2+6);
+    tools.style.left=Math.max(inset,Math.min(w-inset,center))+'px';
+    tools.style.maxWidth=area?limit+'px':'';
+    const top=area?area.top-rect.top+area.height*.42:rect.height*.42;
+    tools.style.setProperty('--draft-y',Math.round(top)+'px');
   }
   function showDraft(value){
     if(!target)return;
     if(sheet.open)sheet.close();
-    const tools=get('tools'),w=tools.parentElement.clientWidth;
-    if(w>0&&tools.dataset.width!==String(w)){
-      tools.dataset.width=String(w);
-      tools.style.setProperty('--draft-y',Math.round(tools.parentElement.clientHeight*.42)+'px');
-    }
     compose.hidden=false;
     if(value!==undefined)draft.value=value;
     sync(target);
@@ -315,7 +331,7 @@ window.keyTools=(()=>{
   draft.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendDraft()}};
   window.addEventListener('blur',()=>{reset();mark()});
   sync(current);
-  return {sync,showDraft,receiveFiles,
+  return {sync,showDraft,placeDraft,receiveFiles,
     wheelSpeed:()=>config.wheelSpeed,
     // Live actions only see committed preferences. No executable button
     // handlers are exported to the settings editor.

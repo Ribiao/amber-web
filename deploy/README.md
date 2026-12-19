@@ -1,6 +1,6 @@
 # Amber Web 部署与回滚
 
-适用于 Amber Web 0.11.0 的部署方式。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
+适用于 Amber Web 0.12.0 的部署方式。命令以项目根目录为起点。部署前先检查已有进程、正在传输的文件、目标账号和 NetBird 访问策略。升级或切换端口时，网页会短暂断开，HC 中的终端继续运行。
 
 ## 交给部署工具或 AI 的步骤
 
@@ -60,7 +60,7 @@ Windows、macOS 和 Linux 打包脚本共用 [构建参数](../tunnel/cmd/amber-
 以下示例在 CI 中用发布标签、统一构建编号和提交 ID 替换示例值。打包不涉及网络凭据或目标机 TOML。macOS 包从实际编译出的程序生成 Info.plist。Linux 包清除归档者、组和扩展属性，使用压缩后的最终文件生成校验值。
 
 ```sh
-export AMBER_VERSION=v0.11.0 AMBER_BUILD=39
+export AMBER_VERSION=v0.12.0 AMBER_BUILD=40
 export AMBER_COMMIT="$(git rev-parse --verify HEAD)"
 
 # 生成 Windows x64 发布包，打包脚本需要 Python 3

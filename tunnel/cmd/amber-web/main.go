@@ -135,10 +135,11 @@ func (o options) checkIP(ip string) error {
 	return nil
 }
 func (o options) listener() desktop.Listener {
-	return desktop.Listener{HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases, Updates: o.updates}
+	return desktop.Listener{HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases, Updates: o.updates, Panes: o.panes}
 }
 
 func serve(parent context.Context, o options) error {
+	o.panes = desktop.NewPaneGroups(o.HC.Session, o.Listen.Port)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	results := make(chan error, 2)
