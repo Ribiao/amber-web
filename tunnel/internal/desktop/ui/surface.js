@@ -157,20 +157,32 @@ function terminalImage(line,hit){
     if(hit>=match.index&&hit<match.index+match[0].length)return match[0];
   }
 }
+// Hover and activation agree on what is under the pointer. Never reuse
+// hover results for a click: the cell may have changed in the meantime.
+function targetAt(term,col,row){
+  if(!owner.active())return;
+  const history=term.getScrollbackLength();
+  const absoluteRow=history+row-Math.floor(term.getViewportY());
+  const explicit=cellLink(term.wasmTerm,absoluteRow,col);
+  if(explicit!==null)return {href:explicit};
+  const {text,hit,single}=clickedLine(term,history,absoluteRow,col);
+  if(hit<0||hit>=text.length)return;
+  const href=textLink(text,hit);
+  const review=single&&splitDownload(term,history,absoluteRow,text,hit,href);
+  return review?{href:review,review:true}:href?{href}:{text,hit};
+}
 window.amberTerminal = {
+  isLink(term,col,row){
+    return !!owner.openLink&&!!targetAt(term,col,row)?.href;
+  },
   activateAt(term,col,row){
-    if(!owner.active())return false;
-    const history=term.getScrollbackLength();
-    const absoluteRow=history+row-Math.floor(term.getViewportY());
-    const explicit=cellLink(term.wasmTerm,absoluteRow,col);
-    if(explicit!==null&&owner.openLink){owner.openLink(explicit);return true}
-    const {text,hit,single}=clickedLine(term,history,absoluteRow,col);
-    if(hit<0||hit>=text.length)return false;
-    const url=textLink(text,hit);
-    const review=single&&splitDownload(term,history,absoluteRow,text,hit,url);
-    if(review&&owner.openLink){owner.openLink(review,true);return true}
-    if(url&&owner.openLink){owner.openLink(url);return true}
-    const ref=terminalImage(text,hit);
+    const target=targetAt(term,col,row);
+    if(!target)return false;
+    if(target.href!==undefined){
+      if(owner.openLink)owner.openLink(target.href,target.review);
+      return true;
+    }
+    const ref=terminalImage(target.text,target.hit);
     return !!ref&&owner.previewImage?.(ref);
   },
   tap(point){

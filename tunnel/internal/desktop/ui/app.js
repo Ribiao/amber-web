@@ -786,7 +786,8 @@ function openTab(t,retry=false){
     beforePaint:batches.beforePaint,
     gesture:batches.gesture,
     pause(){
-      frame.contentWindow.closeTerminalEditor?.();
+      const term=frame.contentWindow;
+      (term.suspendTerminal??term.closeTerminalEditor)?.();
       frame.hidden=true;
       batches.pause();
       expires=setTimeout(()=>{if(warm.get(k)===view)evict(k)},90000);

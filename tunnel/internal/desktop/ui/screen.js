@@ -209,7 +209,7 @@ function terminalRowContinues(term,row,history){
   return row>=history&&!!grid.isRowWrapped?.(row-history);
 }
 
-// Read only for an explicit selection or click. Ghostty's wide
+// Read on demand for selection and pointer hit testing. Ghostty's wide
 // cells have a trailing spacer which is not a space in the original text.
 // Decode the live viewport at most once, even across several wrapped rows.
 function terminalTextRange(term,start,end,point){
@@ -286,16 +286,53 @@ function terminalKeys(term, options) {
   return {encode, symbols};
 }
 
+// Ghostty Web 0.4.0 caches hover ranges in screen coordinates and paints
+// them into the terminal itself. Its OSC 8 id is also a boolean. Use one
+// hit tester for links and a cursor-only hint, independent of grid pixels.
+function installLinkHint(term, cellAt) {
+  const {isLink} = window.amberTerminal;
+  if (!isLink) return;
+  // The pinned wrapper checks this optional detector on mousemove and
+  // click. Its scrollbar, selection and SGR 4 rendering are independent.
+  term.linkDetector = undefined;
+  const canvas = term.renderer.getCanvas();
+  let timer = 0, cell;
+  function clear() {
+    if (timer) clearTimeout(timer);
+    timer = 0;
+    if (cell) canvas.style.removeProperty('cursor');
+    cell = undefined;
+  }
+  canvas.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'mouse' || e.buttons) return clear();
+    // No grid reads during a drag, a touch gesture or a fast mouse sweep.
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = 0;
+      const next = cellAt(e);
+      if (next === cell) return;
+      cell = next;
+      const [x,y] = next ? next.split(';').map(Number) : [];
+      canvas.style.cursor = next && isLink(term,x-1,y-1) ? 'pointer' : '';
+    }, 40);
+  });
+  for (const event of ['pointerdown','pointerleave','pointercancel','wheel']) {
+    canvas.addEventListener(event, clear, {passive:true});
+  }
+  return clear;
+}
+
 // The dock floats above the canvas. No gesture, timeout or popup changes
 // the size Ghostty fits, so there is no PTY reflow when controls retract.
-function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick, onPanel) {
+function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack, onPanel) {
   const {encode, symbols} = terminalKeys(term, window.GhosttyWeb.KeyEncoderOption);
   const byId = id => document.getElementById(id);
   const dock = byId('dock'), edit = byId('edit'), layer = byId('layer');
   const variants = byId('variants'), choices = byId('choices');
   const pages = {letters:'alpha', numbers:'symbols', functions:'navigation', shortcuts:'quick'};
   const buttons = [...document.querySelectorAll('[data-key]')];
-  let ctrl = false, alt = false, shift = false, single = false, tracking = false;
+  let ctrl = false, alt = false, shift = false, single = false;
+  let tracking = null;
   let repeat = 0, idle = 0, holdTimer = 0, gesture = null;
   let anchor = null, anchorWidth = 0;
   let direct = false, popup = false, backEnabled = false;
@@ -354,13 +391,14 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     }
     gesture = null;
   }
-  const grip = byId('grip');
+  const grip = byId('grip'), mouseButtons = byId('mouseButtons');
   const desktopPointer = window.amberTerminal.bindDesktop && !window.amberTerminal.touchMode;
   function setOpen(open) {
     dock.dataset.parked = String(!open);
     byId('actions').inert = byId('main').inert = !open;
     grip.setAttribute('aria-expanded', String(open));
-    grip.setAttribute('aria-label', (open ? '收起' : '展开') + '终端工具栏，长按移动');
+    grip.setAttribute('aria-label', tracking ? '退出鼠标模式，长按移动' :
+      (open ? '收起' : '展开') + '终端工具栏，长按移动');
   }
   function arm() {
     clearTimeout(idle);
@@ -403,11 +441,31 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     setOpen(false);
     panel(false);
   }
-  function mouse(active) {
-    tracking = active;
+  // A press belongs to one mode and one screen. Replace the object on
+  // every transition so a release can never cross a mode change.
+  function mouse(active, button = 0, paused = false) {
+    if (!active && !tracking) return;
+    if (tracking?.button === 2) showHint('');
+    if (!active) cancelGesture();
+    tracking = active ? {screen:term.buffer.active.type, button, paused} : null;
+    mouseButtons.hidden = !active;
+    mouseButtons.dataset.paused = String(paused);
     dock.dataset.mouse = String(active);
     pressed('mouse', active);
-    sync();
+    pressed('mouseLeft', button === 0);
+    pressed('mouseRight', button === 2);
+    setOpen(false);
+  }
+  function mouseState() {
+    if (tracking) {
+      const paused = term.getViewportY() !== 0;
+      if (!canTrack() || tracking.screen !== term.buffer.active.type) mouse(false);
+      else if (tracking.paused !== paused) mouse(true, 0, paused);
+    }
+    return tracking;
+  }
+  function clearRight() {
+    if (tracking?.button === 2) mouse(true);
   }
   function action(id, click) {
     const button = byId(id);
@@ -418,13 +476,14 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
   }
   action('draft', openDraft);
   action('mouse', () => {
-    if (!tracking && !canClick()) {
-      fold();
+    fold();
+    if (tracking) return mouse(false);
+    if (term.getViewportY() !== 0) return showHint('回到底部后可操作远端程序');
+    if (!canTrack()) {
       return showHint('链接可直接轻触 · 当前程序未开启鼠标点击');
     }
-    mouse(!tracking);
-    if (tracking) showHint('轻触可点击 · 再点鼠标图标关闭');
-    fold();
+    if (direct) openKeyboard();
+    mouse(true);
   });
   action('layer', () => panel(!popup));
   action('direct', () => { panel(false); openKeyboard(); });
@@ -635,7 +694,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       // When compact, the handle follows the finger and docks at the
       // nearest edge on release. The open keys stay inside the viewport.
       if (dock.dataset.parked === 'true') {
-        const range = Math.max(0,el.clientWidth-48);
+        const range = Math.max(0,el.clientWidth-48-(mouseButtons.offsetWidth || 0));
         const travel = Math.max(0, Math.min(range,g.home*range+e.clientX-g.x));
         g.side = travel < range/2 ? 'left' : 'right';
         dock.style.setProperty('--slide',(travel-g.home*range)+'px');
@@ -653,8 +712,17 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
   }
   if (desktopPointer) grip.title='终端按键 · 点击展开或收起，拖动换位';
   movable(grip, () => {
+    if (tracking) return mouse(false);
     if (dock.dataset.parked === 'true') { setOpen(true); sync(); }
     else fold();
+  });
+  movable(byId('mouseLeft'), clearRight);
+  movable(byId('mouseRight'), () => {
+    const state = mouseState();
+    if (!state || state.paused) return;
+    if (state.button === 2) return clearRight();
+    mouse(true, 2);
+    showHint('下一次轻点发送右键，随后恢复左键');
   });
   // Host actions share the same tap, hold-to-drag and cancellation rules.
   window.amberTerminal.bindDock?.(movable);
@@ -665,6 +733,13 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
   setOpen(false);
   return {
     resume: arm,
+    mouseState, clearRight,
+    busy: () => !!(popup || gesture || repeat || modified()),
+    exitMouse() {
+      if (!tracking) return false;
+      mouse(false);
+      return true;
+    },
     dismiss() {
       if (dock.dataset.parked === 'true' && !modified() && !gesture) return false;
       fold();
@@ -672,17 +747,14 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     },
     editor(active) {
       if (direct === active) return;
+      if (active) mouse(false);
       direct = active;
       dock.dataset.direct = String(active);
       panel(false);
     },
     type, position, fold,
     chordActive: () => direct && modified(),
-    reset() { fold(); mouse(false); },
-    mouseActive() {
-      if (tracking && !canClick()) mouse(false);
-      return tracking;
-    }
+    reset() { fold(); mouse(false); }
   };
 }
 
@@ -709,6 +781,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
+    const clearLinkHint = installLinkHint(term, mouseCell);
     const renderer = term.renderer;
     // Ghostty Web 0.4.0 measures the Latin capital M. Reserve enough space
     // above and below the baseline for the Android CJK fallback face too.
@@ -839,7 +912,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     // cursor. Drive its normal render pass once per dirty frame instead.
     // If a future build lacks these hooks, leave its own scheduler running.
     let cursorVisible = true;
-    let paint = null, hover = 0, writing = false, positionIME;
+    let paint = null, writing = false, positionIME;
     // DEC synchronized updates may span many HC packets and animation
     // frames. Ghostty parses the mode, so split escapes and text that merely
     // looks like an escape need no second parser. Only hold presentation:
@@ -866,7 +939,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       typeof term.startRenderLoop === 'function' && typeof term.onSelectionChange === 'function';
     // While panning an unchanged grid, move the overlapping pixels as one
     // block. Ghostty still draws all exposed rows, including wide characters.
-    // Any write, layout, selection or pointer change requires a normal pass.
+    // Any write, layout or selection change requires a normal pass.
     let paintedOffset = 0, canSlide = typeof term.hasSelection === 'function' &&
       typeof term.getScrollbackLine === 'function' && typeof renderer?.getCanvas === 'function';
     function slide(offset) {
@@ -965,6 +1038,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       draw();
     }
     function invalidate(scrollOnly = false) {
+      clearLinkHint?.();
       if (scrollOnly !== true) paintedOffset = 0;
       if (!onDemand || stopped || paint !== null) return;
       paint = requestAnimationFrame(drawFrame);
@@ -996,13 +1070,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
         renderer.render(term.wasmTerm, true, term.getViewportY(), term, term.scrollbarOpacity);
         invalidate();
       });
-      // Ghostty resolves links asynchronously after mouse movement.
-      el.addEventListener('mousemove', () => {
-        invalidate();
-        clearTimeout(hover);
-        hover = setTimeout(invalidate, 100);
-      });
-      el.addEventListener('mouseleave', invalidate);
       window.addEventListener('focus', invalidate);
       document.addEventListener('visibilitychange', invalidate);
       invalidate();
@@ -1086,12 +1153,12 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
           }
           post({op: 'credit', count: bytes.length});
         });
-        panel.mouseActive();
         if (offset > 0 && !alternate()) {
           const added = term.getScrollbackLength() - history;
           term.scrollToLine(offset + Math.max(0, added));
         }
         writing = false;
+        panel.mouseState();
         if (offset > 0 || !latest.hidden) indicator();
         // Never draw speculative input or advance HC credit here. Only
         // genuine, already parsed, foreground output is eligible.
@@ -1190,9 +1257,10 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       frame = 0;
     }
     function showHint(text) {
+      clearTimeout(hintTimer);
+      if (!text) { hint.hidden = true; return; }
       hint.textContent = text;
       hint.hidden = false;
-      clearTimeout(hintTimer);
       hintTimer = setTimeout(() => { hint.hidden = true; }, 1500);
     }
     function indicator() {
@@ -1217,7 +1285,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     term.onScroll(() => {
       if (writing) return;
       window.amberTerminal.gesture?.();
-      panel.mouseActive();
+      panel.mouseState();
       indicator();
       invalidate(true);
     });
@@ -1286,8 +1354,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     }
     // Only a live, explicitly mouse-aware program may receive taps. Ignore
     // the canvas gutter and partial rows, using the actual cell rectangle.
-    function canClick() {
-      return ready && !stopped && !document.hidden && term.getViewportY() === 0 &&
+    function canTrack() {
+      return ready && !stopped && !document.hidden && window.amberTerminal.active?.() !== false &&
         term.hasMouseTracking() && term.getMode(1006) && !term.getMode(1016) &&
         (term.getMode(1000) || term.getMode(1002) || term.getMode(1003));
     }
@@ -1318,42 +1386,64 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       const [x,y] = cell.split(';').map(Number);
       return window.amberTerminal.activateAt?.(term,x-1,y-1);
     }
-    function sendClick(cell) {
-      const report = '\x1b[<0;' + cell;
+    function sendClick(cell, button = 0) {
+      const report = '\x1b[<' + button + ';' + cell;
       input(report + 'M' + report + 'm');
     }
+    let press;
     if (window.amberTerminal.bindDesktop) {
       const canvas = renderer.getCanvas();
-      const reportMouse = () => (!window.amberTerminal.touchMode || panel.mouseActive()) && canClick();
-      let press;
-      const reset = () => { press = null; };
-      const primary = e => !e.button && !e.shiftKey && !e.altKey && e.detail<=1 &&
+      const desktopMouse = {button:0};
+      const reportMouse = () => window.amberTerminal.touchMode ? panel.mouseState() :
+        term.getViewportY() === 0 && canTrack() ? desktopMouse : null;
+      const reset = () => {
+        if (press?.mode?.button === 2 && press.mode === panel.mouseState()) panel.clearRight();
+        press = null;
+      };
+      const hardware = e => !e.shiftKey && !e.altKey && e.detail<=1 &&
         !e.sourceCapabilities?.firesTouchEvents && e.pointerType!=='touch';
       canvas.addEventListener('mousedown', e => {
         reset();
-        if (!primary(e)) return;
-        press = {...pressAt(e), x:e.clientX, y:e.clientY, live:!e.ctrlKey && !e.metaKey && reportMouse()};
+        if (!hardware(e)) return;
+        const mode = reportMouse();
+        if (e.button && !(e.button === 2 && window.amberTerminal.touchMode && mode && !mode.paused)) return;
+        press = {...pressAt(e), x:e.clientX, y:e.clientY, mode, button:e.button, modified:e.ctrlKey || e.metaKey};
       }, true);
       canvas.addEventListener('mousemove', e => {
         if (press && Math.hypot(press.x-e.clientX, press.y-e.clientY) > 4) reset();
       });
       canvas.addEventListener('mouseleave', reset);
+      canvas.addEventListener('pointercancel', reset);
       canvas.addEventListener('wheel', reset, {passive:true});
       window.addEventListener('blur', reset);
-      canvas.addEventListener('click', e => {
+      // Keep the desktop context menu. Only the explicit mobile mouse
+      // mode owns the secondary button of an attached physical mouse.
+      canvas.addEventListener('contextmenu', e => {
+        if (!window.amberTerminal.touchMode || !panel.mouseState() || term.getViewportY()) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      }, true);
+      function finishClick(e) {
         const p = press;
+        if (!p) return;
+        const mouse = reportMouse();
         reset();
-        // Do not let the bundled Ctrl-click provider open a second URL
-        // extracted from the visible label of an OSC 8 link.
-        if (e.ctrlKey || e.metaKey) e.stopImmediatePropagation();
-        if (!p || !primary(e) || term.hasSelection() || !sameCell(p,e)) return;
+        if (e.button !== p.button || !hardware(e) || term.hasSelection() || !sameCell(p,e)) return;
+        if (window.amberTerminal.touchMode && mouse !== p.mode) return;
+        const live = mouse && mouse === p.mode && !mouse.paused && !p.modified && !e.ctrlKey && !e.metaKey;
+        if (e.button === 2 || mouse?.button === 2) {
+          if (live) sendClick(p.cell, 2);
+          return;
+        }
         if (graphics?.preview(e) || activateCell(p.cell)) {
           e.preventDefault();
           e.stopImmediatePropagation();
           return;
         }
-        if (p.live && !e.ctrlKey && !e.metaKey && reportMouse()) sendClick(p.cell);
-      }, true);
+        if (live) sendClick(p.cell);
+      }
+      canvas.addEventListener('click', finishClick, true);
+      canvas.addEventListener('mouseup', e => { if (e.button === 2) finishClick(e); }, true);
       // The pinned selection helper also calls copy on an ordinary click
       // and reuses the IME editor on HTTP. Copy only a real selection,
       // keeping the editor and the last clipboard contents intact on click.
@@ -1381,14 +1471,14 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       };
     }
     el.addEventListener('touchstart', e => {
-      const consumed = panel.dismiss() || !!frame;
-
+      const consumed = panel.busy() || !!frame;
+      const dismissed = panel.dismiss();
       stopFling();
       const t = e.touches[0];
       drag = e.touches.length === 1 ? {
         press: !consumed && pressAt(t),
         image: !consumed && graphics?.hit(t),
-        click: !consumed && panel.mouseActive(),
+        mouse: panel.mouseState(), dismissed,
         start: t.clientY, last: t.clientY, x: t.clientX, time: e.timeStamp,
         speed: 0, carry: 0, moved: false, alt: alternate(), h: term.renderer.getMetrics().height || 18
       } : null;
@@ -1427,23 +1517,28 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       // endings before they reach Ghostty's unconditional touchend focus.
       e.preventDefault();
       e.stopPropagation();
+      const mouse = panel.mouseState();
+      panel.clearRight();
       const up = e.changedTouches?.[0];
-      if (d?.press && !d.moved && up && e.timeStamp-d.time < 350 &&
+      if (d?.press && d.mouse === mouse && !d.moved && up && e.timeStamp-d.time < 350 &&
           Math.hypot(up.clientX-d.x,up.clientY-d.start)<5 && sameCell(d.press,up)) {
+        // An explicitly armed right click is never a local activation.
+        if (mouse?.button === 2) return sendClick(d.press.cell, 2);
         if (d.image) {
           if (d.image===graphics?.hit(up)) graphics.preview(up);
           return;
         }
         if (activateCell(d.press.cell)) return;
-        if (d.click) {
-          if (panel.mouseActive()) sendClick(d.press.cell);
+        if (d.dismissed || d.press.offset !== 0) return;
+        if (mouse) {
+          if (!mouse.paused) sendClick(d.press.cell);
         } else if (e.timeStamp-d.time<330) {
           window.amberTerminal.tap?.({x:d.x,y:d.start,time:d.time});
         }
       }
       if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed, d.h);
     }, {capture:true, passive:false});
-    el.addEventListener('touchcancel', () => { drag = null; stopFling(); }, true);
+    el.addEventListener('touchcancel', () => { drag = null; panel.clearRight(); stopFling(); }, true);
 
     function openKeyboard() {
       if (!ready || stopped || document.hidden || document.getElementById('kitty-preview')?.open) return;
@@ -1477,22 +1572,25 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       dock.dataset.pending = draft.dataset.pending = String(pending);
       draft.setAttribute('aria-label', pending ? '继续输入草稿与附件' : '输入草稿与附件');
     };
-    panel = installKeyPanel(term, input, openKeyboard, openDraft, showHint, canClick,
+    panel = installKeyPanel(term, input, openKeyboard, openDraft, showHint, canTrack,
       open => post({op:'keyPanel', open}));
     window.dismissKeyPanel = () => {
       const dialog = document.getElementById('kitty-preview');
       if (dialog?.open) { dialog.close(); return true; }
-      return panel.dismiss();
+      return panel.dismiss() || panel.exitMouse();
     };
     // Let the desktop host retain Ghostty's mouse selection and focus the IME
     // directly. The Android bridge has no desktop hooks.
     positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);
     function suspend() {
+      clearLinkHint?.();
       cancelEcho();
-      drag = null;
+      stopFling();
+      press = drag = null;
       panel.reset();
       closeEditor();
     }
+    window.suspendTerminal = suspend;
     window.addEventListener('blur', suspend);
     document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); else panel.resume(); });
     window.jumpToLive = bottom;
@@ -1510,7 +1608,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       const offset = term.getViewportY();
       const anchor = offset > 0 && size.cols === term.cols && !alternate()
         ? term.getScrollbackLength() - offset : null;
-      drag = null;
+      press = drag = null;
+      panel.clearRight();
       const oldHistory = term.getScrollbackLength();
       term.resize(size.cols, size.rows);
       graphics?.resize(term.getScrollbackLength()-oldHistory);
@@ -1536,7 +1635,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
     window.addEventListener('pagehide', () => {
       stopped = true;
       clearTimeout(pending);
-      clearTimeout(hover);
+      clearLinkHint?.();
       clearTimeout(syncTimer);
       cancelEcho();
       if (paint !== null) cancelAnimationFrame(paint);
