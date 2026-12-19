@@ -774,6 +774,7 @@ function openTab(t,retry=false){
     frame,shortcut,warn,touchMode,inputSerial:0,pictures:pictureCache(k),output,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
+    openLink:(href,review)=>{if(view.active())openTerminalLink(href,review)},
     projectPath:()=>fileContext(k).path,
     screenshotPrefix:root=>hostPath.join(root,projectFiles.screenshots+'/'),
     contrast(){
@@ -948,6 +949,39 @@ async function copyPath(path){
     el.focus({preventScroll:true});el.select();
     if(!document.execCommand('copy'))throw Error('无法复制');
   }finally{el.remove();target?.focus({preventScroll:true})}
+}
+function openTerminalLink(href,review=false){
+  if(document.hidden||document.querySelector('dialog[open]'))return;
+  // Terminal output is untrusted. Only Amber's own file endpoint can
+  // start a download immediately, inside the original user gesture.
+  let url;
+  if(href.length<=8192&&/^(?:https?:\/\/[^/\\\s]|\/download\?)/i.test(href)&&
+      !/[\s\\\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/.test(href)){
+    try{url=new URL(href,location.origin)}catch{}
+  }
+  if(!url||url.username||url.password){warn('仅支持不含登录凭据的 HTTP 和 HTTPS 链接');return}
+  const download=url.origin===location.origin&&url.pathname==='/download';
+  const names=url.searchParams.getAll('name'),name=names[0];
+  if(download&&(names.length!==1||!name||name==='.'||name==='..'||
+      /[/\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(name))){
+    warn('下载链接缺少有效的文件名');return;
+  }
+  const follow=()=>{
+    const a=download?downloadAnchor(url.href,name):node('a');
+    if(!download){a.href=url.href;a.target='_blank';a.rel='noopener noreferrer'}
+    document.body.append(a);
+    try{a.click()}finally{a.remove()}
+  };
+  if(download&&!review)return follow();
+  modal(download?'请核对跨行链接的文件名':'打开链接？',download?'下载':'打开',follow);
+  const copy=btn('复制链接',async()=>{
+    try{await copyPath(url.href);copy.replaceChildren(icon('copy'),'已复制链接')}
+    catch{copy.textContent='请长按网址复制'}
+  },'copy');
+  copy.setAttribute('aria-live','polite');
+  copy.append('复制链接');
+  fields.append(node('strong',download?name:url.host,'endTarget'),node('div',url.href,'linkAddress'),copy);
+  get('cancel').focus();
 }
 // Rows are rebuilt on HC events. Bind the menu to the session identity,
 // never to the selected tab, a row index, or a reusable HC address alone.

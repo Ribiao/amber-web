@@ -201,7 +201,15 @@ function installFrameCache(term, renderer, gutter) {
   return invalidateRows;
 }
 
-// Read only for an explicit desktop selection or click. Ghostty's wide
+// Ghostty marks the continuation row, not the row before the wrap.
+// The screen coordinate includes scrollback, unlike isRowWrapped(y).
+function terminalRowContinues(term,row,history){
+  const grid=term.wasmTerm;
+  if(grid.exports?.amber_row_continues)return !!grid.exports.amber_row_continues(grid.handle,row);
+  return row>=history&&!!grid.isRowWrapped?.(row-history);
+}
+
+// Read only for an explicit selection or click. Ghostty's wide
 // cells have a trailing spacer which is not a space in the original text.
 // Decode the live viewport at most once, even across several wrapped rows.
 function terminalTextRange(term,start,end,point){
@@ -229,7 +237,7 @@ function terminalTextRange(term,start,end,point){
       else row+=String.fromCodePoint(c.codepoint||32);
       if(c.width===2)x++;
     }
-    const wrapped=n<end.absoluteRow&&y>=0&&grid.isRowWrapped?.(y);
+    const wrapped=n<end.absoluteRow&&terminalRowContinues(term,n+1,history);
     text+=wrapped?row:row.trimEnd();
     if(n<end.absoluteRow&&!wrapped)text+='\n';
   }
@@ -410,7 +418,10 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
   }
   action('draft', openDraft);
   action('mouse', () => {
-    if (!tracking && !canClick()) return showHint('当前程序未开启鼠标点击');
+    if (!tracking && !canClick()) {
+      fold();
+      return showHint('链接可直接轻触 · 当前程序未开启鼠标点击');
+    }
     mouse(!tracking);
     if (tracking) showHint('轻触可点击 · 再点鼠标图标关闭');
     fold();
@@ -1291,19 +1302,37 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
         return Math.min(term.cols, Math.max(1, x)) + ';' + Math.min(term.rows, Math.max(1, y));
       if (x >= 1 && x <= term.cols && y >= 1 && y <= term.rows) return x + ';' + y;
     }
-    // Ghostty owns local selection. Only a stationary primary click can
-    // become an SGR pair. Never forward partial presses, hover or a drag.
-    if (window.amberTerminal.bindDesktop && !window.amberTerminal.touchMode) {
+    // Local links and images work even when the remote program has not
+    // requested mouse reports. Both touch and hardware clicks use the same
+    // cell coordinates and must finish on the same visible screen.
+    function pressAt(point) {
+      return {cell:mouseCell(point), offset:term.getViewportY(), alt:alternate(),
+        history:term.getScrollbackLength(), cols:term.cols, rows:term.rows};
+    }
+    function sameCell(p,point) {
+      return p.cell && ready && !stopped && !document.hidden && p.alt===alternate() &&
+        p.offset===term.getViewportY() && p.history===term.getScrollbackLength() &&
+        p.cols===term.cols && p.rows===term.rows && p.cell===mouseCell(point);
+    }
+    function activateCell(cell) {
+      const [x,y] = cell.split(';').map(Number);
+      return window.amberTerminal.activateAt?.(term,x-1,y-1);
+    }
+    function sendClick(cell) {
+      const report = '\x1b[<0;' + cell;
+      input(report + 'M' + report + 'm');
+    }
+    if (window.amberTerminal.bindDesktop) {
       const canvas = renderer.getCanvas();
+      const reportMouse = () => (!window.amberTerminal.touchMode || panel.mouseActive()) && canClick();
       let press;
       const reset = () => { press = null; };
-      const plain = e => !e.button && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
+      const primary = e => !e.button && !e.shiftKey && !e.altKey && e.detail<=1 &&
+        !e.sourceCapabilities?.firesTouchEvents && e.pointerType!=='touch';
       canvas.addEventListener('mousedown', e => {
         reset();
-        if (!plain(e) || e.detail > 1) return;
-        const cell = mouseCell(e);
-        if (cell) press = {cell, x:e.clientX, y:e.clientY, alt:alternate(),
-          live:canClick(), offset:term.getViewportY()};
+        if (!primary(e)) return;
+        press = {...pressAt(e), x:e.clientX, y:e.clientY, live:!e.ctrlKey && !e.metaKey && reportMouse()};
       }, true);
       canvas.addEventListener('mousemove', e => {
         if (press && Math.hypot(press.x-e.clientX, press.y-e.clientY) > 4) reset();
@@ -1314,17 +1343,16 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       canvas.addEventListener('click', e => {
         const p = press;
         reset();
-        if (!p || !plain(e) || e.detail > 1 || term.hasSelection() ||
-            p.alt !== alternate() || p.offset !== term.getViewportY() || p.cell !== mouseCell(e)) return;
-        const [x,y] = p.cell.split(';').map(Number);
-        if (graphics?.preview(e) || window.amberTerminal.previewAt?.(term,x-1,y-1)) {
+        // Do not let the bundled Ctrl-click provider open a second URL
+        // extracted from the visible label of an OSC 8 link.
+        if (e.ctrlKey || e.metaKey) e.stopImmediatePropagation();
+        if (!p || !primary(e) || term.hasSelection() || !sameCell(p,e)) return;
+        if (graphics?.preview(e) || activateCell(p.cell)) {
+          e.preventDefault();
           e.stopImmediatePropagation();
           return;
         }
-        if (p.live && canClick()) {
-          const report = '\x1b[<0;' + p.cell;
-          input(report + 'M' + report + 'm');
-        }
+        if (p.live && !e.ctrlKey && !e.metaKey && reportMouse()) sendClick(p.cell);
       }, true);
       // The pinned selection helper also calls copy on an ordinary click
       // and reuses the IME editor on HTTP. Copy only a real selection,
@@ -1358,8 +1386,9 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       stopFling();
       const t = e.touches[0];
       drag = e.touches.length === 1 ? {
+        press: !consumed && pressAt(t),
         image: !consumed && graphics?.hit(t),
-        click: !consumed && panel.mouseActive() && mouseCell(t),
+        click: !consumed && panel.mouseActive(),
         start: t.clientY, last: t.clientY, x: t.clientX, time: e.timeStamp,
         speed: 0, carry: 0, moved: false, alt: alternate(), h: term.renderer.getMetrics().height || 18
       } : null;
@@ -1399,12 +1428,18 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       e.preventDefault();
       e.stopPropagation();
       const up = e.changedTouches?.[0];
-      if (d?.image && !d.moved && up && e.timeStamp-d.time < 350 && d.image===graphics?.hit(up) &&
-          graphics.preview(up)) return;
-      if (d?.click && !d.moved && up && e.timeStamp - d.time < 350 && d.alt === alternate() &&
-          panel.mouseActive() && mouseCell(up) === d.click) {
-        const report = '\x1b[<0;' + d.click;
-        input(report + 'M' + report + 'm');
+      if (d?.press && !d.moved && up && e.timeStamp-d.time < 350 &&
+          Math.hypot(up.clientX-d.x,up.clientY-d.start)<5 && sameCell(d.press,up)) {
+        if (d.image) {
+          if (d.image===graphics?.hit(up)) graphics.preview(up);
+          return;
+        }
+        if (activateCell(d.press.cell)) return;
+        if (d.click) {
+          if (panel.mouseActive()) sendClick(d.press.cell);
+        } else if (e.timeStamp-d.time<330) {
+          window.amberTerminal.tap?.({x:d.x,y:d.start,time:d.time});
+        }
       }
       if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed, d.h);
     }, {capture:true, passive:false});
@@ -1449,7 +1484,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canClick
       if (dialog?.open) { dialog.close(); return true; }
       return panel.dismiss();
     };
-    window.kittyImageAt = point => !!graphics?.hit(point);
     // Let the desktop host retain Ghostty's mouse selection and focus the IME
     // directly. The Android bridge has no desktop hooks.
     positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);

@@ -24,6 +24,18 @@
 
 下载使用浏览器链接，只有小文件的预览读取响应体。普通上传需要确认目标，重名不会覆盖。工作区下载不设 512 MiB 上限，修改上传或旧共享文件上限时同时核对 `internal/transferfs.MaxUpload`、`fileTransfer.limits` 和错误提示。
 
+## 终端链接
+
+手机直接轻触链接即可，不必先开悬浮鼠标。桌面可单击或用 Ctrl / ⌘ 加单击。当前站点的 `/download?name=…` 交给浏览器或 Android 下载管理器，保留原来的目录、工作区和文件名参数。其他 HTTP / HTTPS 网址先显示目标地址，可以复制或确认打开。
+
+`ui/screen.js` 统一判断轻触、鼠标、滚动和取消。`ui/surface.js` 在点击时按绝对行和列读取 Ghostty 的 OSC 8 目标，支持历史区和双宽字符。没有目标时才在点击位置识别明文网址、Markdown 和站内下载路径。点击链接不会再向远端发送 SGR 按键或唤起输入法。
+
+HC 回放可能不保留链接目标和软换行标记。独占一行且填满行宽的站内下载网址，如果下一行只有文件名片段，会先让用户核对再下载。只有标题且没有目标的旧文本无法恢复网址。分享同一台 Amber 服务器的文件时，可另列短路径 `/download?name=example.zip`。
+
+常规构建直接使用 `ui/ghostty-web.js`。更新只读查询接口时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，核对导出后只替换 UMD 内的 WASM。HC 消息和 OSC 8 编码保持原样。
+
+在 `tunnel` 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证链接命中、跨行确认、拖动和长按、文件字节以及鼠标事件互斥。
+
 ## 终端输出传输
 
 `internal/desktop/terminal_output.go` 和 `ui/terminal-stream.js` 只扩展 Amber 的 `/attach` 下行。每次连接独占一条 Zstd 流，窗口 64 KiB。各标签共享编译后的 Wasm 模块，解码器、窗口和计数独立。HC、浏览器按键、控制消息和文件接口维持原有格式。

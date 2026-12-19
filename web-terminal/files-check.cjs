@@ -4,6 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
+const checkLinks=require('./terminal-links.cjs');
 const [base,share]=process.argv.slice(2);
 assert.ok(base.startsWith('http://127.0.0.1:'));
 const shot=async(page,name)=>{
@@ -488,6 +489,9 @@ const shot=async(page,name)=>{
     await direct.click('#closeFiles');
     await direct.waitForSelector('#homeFiles');
     await direct.close();
+    for(const name of ['a.apk','b.apk','plain.apk','file.zip'])
+      fs.writeFileSync(path.join(share,name),'download '+name,{flag:'wx'});
+    for(const touch of [false,true])await checkLinks(browser,base,errors,touch);
     assert.deepEqual(errors,[]);
     console.log('PASS desktop + touch, listing, releases, upload conflict, search, copy, preview and downloads');
   }finally{await browser.close()}

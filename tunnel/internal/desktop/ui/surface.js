@@ -69,17 +69,80 @@ function desktopIME(term,el){
     x=left;y=top;line=metrics.height;font=term.options.fontSize;
   };
 }
-// Resolve only the clicked cells, never scan output on writes or hover.
-// A single code point can occupy two columns. Keep a UTF-16 hit offset.
-function terminalImage(term,col,row){
-  const grid=term.wasmTerm,offset=Math.floor(term.getViewportY());
-  const history=term.getScrollbackLength();
-  const wraps=y=>y>=offset&&grid.isRowWrapped?.(y-offset);
-  let start=row,end=row;
-  while(start>0&&row-start<4&&wraps(start-1))start--;
-  while(end<term.rows-1&&end-row<4&&wraps(end))end++;
-  const point=(y,x)=>({absoluteRow:history+y-offset,col:x});
-  const {text:line,hit}=terminalTextRange(term,point(start,0),point(end,term.cols-1),point(row,col));
+// Read OSC 8 metadata from the exact cell, even for identical labels, page
+// changes and scrollback. The bundled JS wrapper exposes only a boolean ID.
+// A malformed explicit target must never fall back to its visible label.
+function cellLink(grid,row,col){
+  const api=grid.exports;
+  if(!api?.amber_link_at)return null;
+  const length=api.amber_link_at(grid.handle,row,col,0,0);
+  if(!length)return null;
+  if(length>8192)return '';
+  const ptr=api.ghostty_wasm_alloc_u8_array(length);
+  if(!ptr)return '';
+  try{
+    if(api.amber_link_at(grid.handle,row,col,ptr,length)!==length)return '';
+    return new TextDecoder('utf-8',{fatal:true}).decode(new Uint8Array(grid.memory.buffer,ptr,length));
+  }catch{return ''}
+  finally{api.ghostty_wasm_free_u8_array(ptr,length)}
+}
+// Join only soft wraps for normal activation. Bound the work for commands
+// which print one enormous logical line.
+function clickedLine(term,history,absoluteRow,col){
+  const limit=Math.min(128,Math.ceil(8192/term.cols));
+  let start=absoluteRow,end=absoluteRow;
+  while(start>0&&absoluteRow-start<limit&&terminalRowContinues(term,start,history))start--;
+  while(end<history+term.rows-1&&end-absoluteRow<limit&&terminalRowContinues(term,end+1,history))end++;
+  const result=terminalTextRange(term,{absoluteRow:start,col:0},{absoluteRow:end,col:term.cols-1},{absoluteRow,col});
+  // Don't activate a truncated URL at the edge of the read window.
+  if(end<history+term.rows-1&&terminalRowContinues(term,end+1,history))result.text=result.text.replace(/\S+$/,'');
+  result.single=start===end;
+  return result;
+}
+function textLink(line,hit){
+  const urls=/(?:https?:\/\/|\/download\?)[^\s<>"`\x00-\x1f\x7f，。！？；、“”‘’（）【】《》]+/gi;
+  for(const match of line.matchAll(urls)){
+    const start=match.index;
+    if(start>0&&/[\w+.-]/.test(line[start-1]))continue;
+    if(match[0][0]==='/'&&start>0&&!/[\s(\[<"'`]/.test(line[start-1]))continue;
+    let href=match[0].replace(/[.,;:!?']+$/,'');
+    // Keep balanced URL path characters such as /wiki/Foo_(bar).
+    for(const [open,close] of ['()','[]','{}']){
+      let extra=href.split(close).length-href.split(open).length;
+      while(extra>0&&href.endsWith(close)){href=href.slice(0,-1);extra--}
+    }
+    const end=start+href.length;
+    if(hit>=start&&hit<end)return href;
+    // Some programs print literal Markdown instead of emitting OSC 8.
+    if(line.slice(start-2,start)===']('&&line[end]===')'){
+      const label=line.lastIndexOf('[',start-2);
+      if(label>=0&&hit>label&&hit<start-2&&!line.slice(label+1,start-2).includes(']'))return href;
+    }
+  }
+  return null;
+}
+// Some reattached screens contain plain rows without wrap metadata. Offer
+// a *review*, never an automatic join, for a full-width standalone Amber
+// URL followed by just a filename fragment. No lookup or network request.
+function splitDownload(term,history,row,line,hit,url){
+  const fragment=/^ *([A-Za-z0-9_~.%+-]+)$/;
+  if(url){
+    if(line.length!==term.cols||!url.includes('/download?')||row+1>=history+term.rows)return;
+  }else if(!row||!fragment.test(line)||line[hit]===' ')return;
+  const other=row+(url?1:-1);
+  const adjacent=terminalTextRange(term,{absoluteRow:other,col:0},{absoluteRow:other,col:term.cols-1}).text;
+  const first=url?line:adjacent,second=url?adjacent:line;
+  if(first.length!==term.cols||second.length>=term.cols)return;
+  const prefix=first.match(/^[ •>]*((?:https?:\/\/[^/\s]+)?\/download\?[\x21-\x7e]+)$/i)?.[1];
+  const suffix=second.match(fragment)?.[1];
+  if(!prefix||!suffix)return;
+  const href=prefix+suffix;
+  try{
+    const target=new URL(href,location.origin);
+    if(target.origin===location.origin&&target.pathname==='/download'&&target.searchParams.has('name'))return href;
+  }catch{}
+}
+function terminalImage(line,hit){
   const root=owner.projectPath?.();
   if(root){
     const prefix=owner.screenshotPrefix?.(root)??(root==='/'?'':root)+'/.amber/screenshots/';
@@ -95,10 +158,23 @@ function terminalImage(term,col,row){
   }
 }
 window.amberTerminal = {
-  previewAt(term,col,row){
-    if(!owner.active()||!owner.previewImage)return false;
-    const ref=terminalImage(term,col,row);
-    return !!ref&&owner.previewImage(ref);
+  activateAt(term,col,row){
+    if(!owner.active())return false;
+    const history=term.getScrollbackLength();
+    const absoluteRow=history+row-Math.floor(term.getViewportY());
+    const explicit=cellLink(term.wasmTerm,absoluteRow,col);
+    if(explicit!==null&&owner.openLink){owner.openLink(explicit);return true}
+    const {text,hit,single}=clickedLine(term,history,absoluteRow,col);
+    if(hit<0||hit>=text.length)return false;
+    const url=textLink(text,hit);
+    const review=single&&splitDownload(term,history,absoluteRow,text,hit,url);
+    if(review&&owner.openLink){owner.openLink(review,true);return true}
+    if(url&&owner.openLink){owner.openLink(url);return true}
+    const ref=terminalImage(text,hit);
+    return !!ref&&owner.previewImage?.(ref);
+  },
+  tap(point){
+    if(owner.active())owner.tools()?.tap(point,owner);
   },
   touchMode,
   pictures:owner.pictures,
@@ -153,21 +229,7 @@ window.amberTerminal = {
     if(touchMode)document.getElementById('access').addEventListener('touchend',e=>{
       if(e.cancelable)e.preventDefault();
     },{passive:false});
-    let start;
     const el=document.getElementById('term');
-    el.addEventListener('touchstart',e=>{
-      const t=e.touches[0];
-      start=e.touches.length===1?{x:t.clientX,y:t.clientY,time:e.timeStamp}:null;
-    },{passive:true,capture:true});
-    el.addEventListener('touchmove',e=>{
-      const t=e.touches[0];
-      if(start&&(e.touches.length!==1||Math.hypot(t.clientX-start.x,t.clientY-start.y)>5))start=null;
-    },{passive:true,capture:true});
-    el.addEventListener('touchcancel',()=>start=null,true);
-    el.addEventListener('touchend',e=>{
-      if(start&&owner.active()&&!window.kittyImageAt?.(start)&&document.getElementById('dock').dataset.mouse!=='true'&&e.timeStamp-start.time<330)owner.tools()?.tap(start,owner);
-      start=null;
-    },{passive:true,capture:true});
     // Take the next committed single key for a virtual modifier. Physical
     // shortcuts and terminal control responses are handled by Ghostty.
     document.addEventListener('keydown',e=>{

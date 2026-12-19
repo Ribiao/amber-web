@@ -161,6 +161,8 @@ button.primary.danger{background:#feb0a7;color:#411c18}
 button.option{justify-content:flex-start;width:100%;padding:10px}
 .fieldHint{margin:-6px 0 0;font-size:12px}
 .endTarget{display:block;overflow-wrap:anywhere;line-height:1.5;margin-bottom:9px}
+.linkAddress{max-height:clamp(6rem,calc(var(--view-height) * .3),16rem);overflow:auto;overflow-wrap:anywhere;direction:ltr;user-select:text;-webkit-user-select:text;background:var(--bg);border-radius:8px;padding:11px;margin-bottom:8px;line-height:1.6}
+.linkAddress+button{color:var(--amber);min-height:40px;gap:6px}
 #dialog{max-height:calc(var(--view-height) - 16px);overscroll-behavior:contain}
 #dialog .actions button{min-height:34px;padding-inline:16px;border-radius:9px}
 @media(max-width:760px){
