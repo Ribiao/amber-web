@@ -24,6 +24,22 @@
 
 下载使用浏览器链接，只有小文件的预览读取响应体。普通上传需要确认目标，重名不会覆盖。工作区下载不设 512 MiB 上限，修改上传或旧共享文件上限时同时核对 `internal/transferfs.MaxUpload`、`fileTransfer.limits` 和错误提示。
 
+## 终端链接
+
+手机直接轻触链接即可，不必先开悬浮鼠标。桌面可单击或用 Ctrl / ⌘ 加单击。当前站点的 `/download?name=…` 交给浏览器或 Android 下载管理器，保留原来的目录、工作区和文件名参数。其他 HTTP / HTTPS 网址先显示目标地址，可以复制或确认打开。
+
+`ui/screen.js` 统一判断轻触、鼠标、滚动和取消。`ui/surface.js` 按绝对行和列读取 Ghostty 的 OSC 8 目标，支持历史区和双宽字符。没有目标时才在指针位置识别明文网址、Markdown 和站内下载路径。物理指针停稳后仅更新 CSS 光标，点击时重新读取目标。Ghostty Web 0.4.0 的异步链接检测会把悬停范围固定在屏幕行上，因此 Web 适配层停用其链接检测器。升级组件时请运行 `TestFileBrowser` 核对悬停、滚动及原生下划线像素。
+
+手机默认按触摸偏好操作。启用鼠标模式后，左键优先在本地打开链接和图片，显式选择右键只对下一次轻点生效。仅向已启用 1006 和 1000、1002、1003 之一的实时终端发送按字符格定位的 SGR 鼠标报告。1016 像素模式、历史区和取消的手势不发送点击。切换终端或屏幕缓冲区时清空鼠标状态。
+
+HC 回放可能不保留链接目标和软换行标记。独占一行且填满行宽的站内下载网址，如果下一行只有文件名片段，会先让用户核对再下载。只有标题且没有目标的旧文本无法恢复网址。分享同一台 Amber 服务器的文件时，可另列短路径 `/download?name=example.zip`。
+
+常规构建直接使用 `ui/ghostty-web.js` 和 `ui/ghostty-vt.wasm`。首次打开终端时，工作区并行加载渲染页面和带资源版本的 WASM，优先使用流式编译。各标签共享编译后的模块，单独创建实例、内存、历史区和键盘编码器。请求失败会清空加载状态，点击重试即可重新加载。升级前已打开的旧页面仍可通过渲染页加载同源模块。
+
+更新只读查询接口时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，用 `ReleaseFast` 编译并去除调试信息，核对 JS 包装器、导入和导出后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
+
+在 `tunnel` 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证链接命中、跨行确认、拖动和长按、文件字节以及鼠标事件互斥。
+
 ## 终端输出传输
 
 `internal/desktop/terminal_output.go` 和 `ui/terminal-stream.js` 只扩展 Amber 的 `/attach` 下行。每次连接独占一条 Zstd 流，窗口 64 KiB。各标签共享编译后的 Wasm 模块，解码器、窗口和计数独立。HC、浏览器按键、控制消息和文件接口维持原有格式。
@@ -40,8 +56,9 @@
 
 `ui/terminal-batch.js` 为每个接入的终端建立独立队列。它接收原始字节或尚未解压的块，按顺序将结果交给同一套 Ghostty 渲染器。
 
-- 根据解码和同步写入耗时估算每字节成本。常规批次目标 8–128 KiB，剩余数据和短回显可更小。每帧用于处理积压的目标时间为刷新周期的 40%，上限 7 毫秒。滚动和触控期间降到 18%。每轮最多处理 256 KiB，空闲时不轮询。
+- 根据解码和同步写入耗时估算每字节成本。常规批次目标 8–128 KiB，剩余数据和短回显可更小。初始解析预算为刷新周期的 40%，上限 7 毫秒、256 KiB。持续按时完成时可提高到 60%，上限 10 毫秒、512 KiB。绘制较慢或帧回调迟到时缩减预算，滚动和触控期间降到 18%。空闲时不轮询。
 - 窗口内有余量时，收满一批就可以处理。首段输出和小回显不用等满。解析耗时上升时快速减小批次，恢复后逐步增大。绘制前还有小段数据时尽量在同一帧内完成。
+- 每次短输入只在收到真实的少量输出时优先绘制。上次绘制不超过 1 毫秒时，后续按键的首段回复可以立即显示。拆开的字节、较慢的绘制和大段日志仍合并处理，没有回显时不显示输入。
 - 密集同步更新只在批次尾部最多 8 KiB 内寻找现成的分界。终端模式始终由 Ghostty 判断。拆分后留下的字节必须在覆盖解码器内存或复用临时缓冲区前消费。关闭、断线和解压失败清空队列，暂存标签只暂停处理。
 - 在 Ghostty 的实际写入回调后才累计 HC 确认量。累计 64 KiB 立即发出，小批仍合并 4 毫秒。没有预支确认、修改窗口或重放输入。
 
@@ -68,11 +85,13 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
 - `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
-- `node web-terminal/pixel-check.cjs` 检查不同像素密度下增量绘制与完整重绘的差异。
+- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比增量绘制和逐字完整重绘。
+- `node web-terminal/batch-bench.cjs --scroll --plain "旧版.app" "dist/web/Amber Web.app"` 在相同历史输出上派发 120 次滚轮事件，检查每次滚动位置并分别统计事件处理、绘制及包含等待下一帧的总耗时。
 - 在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证文件和终端交互。
 - 在 tunnel 目录执行 `go test -count=1 -run '^TestOutput' ./internal/desktop` 检查协商、跨块历史、短更新、退避、流控及旧版兼容。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestOutputBrowser$' -v ./internal/desktop` 验证桌面、触屏、解码降级和恢复。在命令前增加 `AMBER_ZSTD_BENCH=1` 可改跑五轮交替开关对照，使用独立回显进程和限速代理，不接触实际终端。
-- `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。测试交替切换四个标签，检查再次创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
+- `node web-terminal/recovery-check.cjs` 使用模拟连接和真实渲染器，验证桌面、触屏和低内存设备的视图保留上限、过期、后台暂停、网络恢复、无响应连接、通知订阅、浏览器前进后退和旧版服务兼容。
+- `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。先轮换四个标签，核对两轮重复访问没有重新接入，再强制淘汰并检查重新创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
 
 ## 旧版宿主兼容记录
 

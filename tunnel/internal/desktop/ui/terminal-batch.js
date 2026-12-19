@@ -6,7 +6,9 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
   const queue=[];
   let head=0,backlog=0,scratch,tail,scheduled=null,commitUntil=0;
   let lastWrite=-Infinity,echoUntil=0,echoParts=0,gestureUntil=0;
+  let bulkUntil=0,collectUntil=0;
   let interval=1000/60,lastFrame,spent=0,submitted=0,cost=0;
+  let limitBytes=frameCap,paintMs=null;
   const now=()=>performance.now();
 
   // For dense TUI redraws prefer the end of an existing synchronized
@@ -33,7 +35,7 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
 
   // Decode strictly in wire order. A partial block still owns its decoder
   // view until we copy its remaining bytes, before decoding the next block.
-  // The surface synchronously copies the supplied view into its own frame.
+  // The surface consumes each view synchronously before this scratch is reused.
   function take(limit){
     const n=Math.min(limit,backlog);
     let used=0,chunk;
@@ -56,16 +58,22 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     else if(head>=1024&&head*2>=queue.length){queue.splice(0,head);head=0}
     return chunk||scratch.subarray(0,used);
   }
-  // Allow roughly two fifths of the display period for decoding + parsing.
-  // Leave the rest for canvas, layout and input, more during a gesture.
-  function budget(at){
-    return Math.min(7,interval*(at<gestureUntil ? .18 : .4));
+  // Start conservatively. On sustained, on-time frames, use actual canvas
+  // cost to share the deadline between parsing and painting. Preserve at
+  // least a fifth of a frame for input/compositing, more during gestures.
+  function budget(at,delay=0){
+    if(at<gestureUntil)return interval*.18;
+    const cap=limitBytes===frameCap||paintMs===null?Math.min(7,interval*.4):Math.min(10,interval*.6);
+    // Other callbacks may have spent much of this frame before our turn.
+    // Keep making progress even if the frame deadline has already passed.
+    const left=interval*.8-(paintMs??0)-delay;
+    return Math.min(cap,Math.max(interval*.22,left));
   }
   function target(ms){
     // Aim for two writes per working budget. Keep the first sample small
     // and quantize later sizes to avoid oscillating on timer noise.
     if(!cost)return ms<4?32*KiB:64*KiB;
-    return Math.min(maxSlice,Math.max(step,Math.floor(ms*.48/cost/step)*step));
+    return Math.min(maxSlice,Math.max(step,Math.floor(Math.min(3.2,ms*.48)/cost/step)*step));
   }
   function shortReply(chunk){
     if(chunk.length>4096)return false;
@@ -94,13 +102,17 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     // (e.g. an escape or a UTF-8 character). Bound that allowance so a
     // single key cannot put a log stream into per-packet rendering.
     const echo=interactive&&echoParts>0&&!backlog&&shortReply(chunk);
+    // Only the first part of each expected reply can skip the fragment
+    // coalescer. The last two slots belong to split output, not new keys.
+    const firstReply=echo&&echoParts>2;
     // Key repeats can get ahead of the socket. Leave room for up to
     // three more outstanding replies, then only for a split character.
     if(echo&&--echoParts)echoUntil=Math.min(echoUntil,start+(echoParts>=3?48:6));
     else echoUntil=echoParts=0;
-    receive(chunk,echo);
+    receive(chunk,echo,firstReply);
     const ms=now()-start;
     spent+=ms;submitted+=chunk.length;
+    if(chunk.length>=step)bulkUntil=start+120;
     // Tiny echoes and clock quantization are poor cost samples. React to
     // slowdowns faster than speedups, without a permanent slow-start cap.
     if(chunk.length>=step&&ms>0){
@@ -115,15 +127,27 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
   function drain(stamp){
     scheduled=null;
     if(!visible())return;
+    // A frame can start in the very same task burst. Give a fragmented
+    // log head at most one more frame to collect the following packets.
+    if(collectUntil){
+      const defer=backlog<step&&now()<collectUntil;
+      collectUntil=0;
+      if(defer){schedule();return}
+    }
     const dt=stamp-lastFrame;
     if(dt>=4&&dt<=18)interval+=(dt-interval)*.4;
     lastFrame=stamp;
     spent=submitted=0;
-    const ms=budget(now());
-    while(backlog&&submitted<frameCap&&visible()){
+    const at=now();
+    // Grow only on consecutive, on-time frames. The time budget still
+    // dominates on slower devices. A miss, resume or gesture immediately
+    // restores the smaller ceiling without waiting for cost to converge.
+    limitBytes=dt>=4&&dt<=interval*1.25&&at>=gestureUntil&&cost>0?2*frameCap:frameCap;
+    const ms=budget(at,Math.max(0,at-stamp));
+    while(backlog&&submitted<limitBytes&&visible()){
       const remaining=ms-spent;
       if(submitted&&(remaining<.4||remaining<cost*step))break;
-      const limit=Math.min(target(ms),frameCap-submitted,
+      const limit=Math.min(target(ms),limitBytes-submitted,
         cost?Math.max(step,Math.floor(remaining/cost/step)*step):64*KiB);
       if(commitUntil&&Math.min(backlog,limit)<step&&commitUntil>now())break;
       if(!submit(limit))return;
@@ -135,40 +159,60 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     queue.push(part);backlog+=part.length;
     if(!visible())return;
     if(scheduled!==null&&backlog<step&&!echoUntil)return;
-    const at=now(),ms=budget(at);
+    const at=now();
     const idle=scheduled===null&&at-lastWrite>=interval-1;
-    if(idle)spent=submitted=0;
+    if(idle){spent=submitted=0;limitBytes=frameCap}
+    const ms=budget(at);
     // Never wait for a fuller batch to show the first response or a key.
     // During a burst, start full slices between frames while time remains.
     const limit=target(ms);
     const interactive=at<echoUntil&&backlog<=16*KiB;
-    if(idle||interactive||
-       (backlog>=limit&&submitted+limit<=frameCap&&spent+cost*limit<=ms)){
+    // After a large write the next burst often begins with just one PTY
+    // fragment. Don't repaint the entire viewport for its first few rows.
+    // Never wait for the first output, input, a gesture, or a full slice.
+    if(idle&&at<bulkUntil&&at>=gestureUntil&&!interactive&&backlog>=512&&backlog<step){
+      collectUntil=at+3;
+      schedule();
+      return;
+    }
+    if(idle||interactive){
       if(!submit(limit,interactive))return;
+    }else if(backlog>=limit){
+      const affordable=cost?Math.floor((ms-spent)/cost/step)*step:spent<=ms?limit:0;
+      const size=Math.min(limit,limitBytes-submitted,affordable);
+      if(size>=step&&!submit(size))return;
     }
     schedule();
   }
   function beforePaint(){
     if(commitUntil){commitUntil=0;return}
-    if(scheduled===null||!backlog||backlog>16*KiB||!visible()||spent>budget(now()))return;
+    if(scheduled===null||!backlog||!visible()||submitted+backlog>limitBytes)return;
+    const ms=budget(now());
+    if(spent+cost*backlog>ms||backlog>16*KiB&&(!cost||backlog>target(ms)))return;
     cancelAnimationFrame(scheduled);scheduled=null;
+    collectUntil=0;
     if(submit(backlog))schedule();
     commitUntil=0;
   }
   function pause(){
     if(scheduled!==null)cancelAnimationFrame(scheduled);
-    scheduled=null;lastFrame=undefined;lastWrite=-Infinity;
-    spent=submitted=gestureUntil=echoUntil=echoParts=commitUntil=0;
+    scheduled=null;lastFrame=undefined;lastWrite=-Infinity;limitBytes=frameCap;paintMs=null;
+    spent=submitted=gestureUntil=echoUntil=echoParts=commitUntil=bulkUntil=collectUntil=0;
   }
   function clear(){
     pause();queue.length=head=backlog=0;scratch=tail=null;
   }
   return {push,pause,clear,beforePaint,resume:schedule,
+    afterPaint(ms){
+      if(!Number.isFinite(ms)||ms<0)return;
+      paintMs=paintMs===null?ms:paintMs+(ms-paintMs)*(ms>paintMs ? .6 : .2);
+    },
     expectEcho(length=1){
       const at=now();
+      collectUntil=0;limitBytes=frameCap;
       const inFlight=at<echoUntil?Math.max(0,echoParts-2):0;
       echoParts=backlog<=4096&&length>0&&length<=64?3+Math.min(inFlight,3):0;
       echoUntil=echoParts?at+350:0;
     },
-    gesture(){gestureUntil=now()+130}};
+    gesture(){collectUntil=0;limitBytes=frameCap;gestureUntil=now()+130}};
 };

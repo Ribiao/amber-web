@@ -399,12 +399,20 @@ function createKittyGraphics(term, invalidate, reply) {
     }
   }
   function write(bytes, done) {
+    // In the pinned Ghostty Web build term.write consumes its whole input
+    // synchronously. We own partial escapes (copies) and image downloads.
+    // Confirm consumption only after parsing succeeds, independently of the
+    // next display refresh. Otherwise a full HC window waits a whole frame.
+    consume(bytes);
+    queueMicrotask(done);
+  }
+  function consume(bytes) {
     // The normal output path does not construct strings or touch the grid.
     if (!carry && !discard && !images.size && !partial && (bytes.indexOf(ESC)===-1 ||
         (bytes.indexOf(95)<0 && bytes.indexOf(114)<0 && bytes[bytes.length-1]!==ESC &&
          !bytes.subarray(-20).includes(ESC) && bytes.indexOf(0xf4)<0))) {
       if (cache?.virtual && bytes.indexOf(0xf4)>=0) restoreVirtual();
-      return term.write(bytes,done);
+      return term.write(bytes);
     }
     if (carry) {
       const joined = new Uint8Array(carry.length+bytes.length);
@@ -469,7 +477,6 @@ function createKittyGraphics(term, invalidate, reply) {
       i++;
     }
     text(bytes.subarray(start));
-    requestAnimationFrame(done);
   }
 
   function unmount() {
@@ -565,6 +572,8 @@ function createKittyGraphics(term, invalidate, reply) {
     if (tiles.length) changed();
   }
   return {write,prepare,paint,hit,preview,resize,under:y=>below.get(y),
+    retainedBytes:()=>4*pixels + pendingBytes + (partial?.length || 0) + (carry?.byteLength || 0) +
+      (layer ? 4*layer.width*layer.height : 0),
     dispose() { disposed=true; clear(); unmount(); carry=null; visible=[]; below.clear(); }};
 }
 

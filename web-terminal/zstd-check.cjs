@@ -95,9 +95,22 @@ async function createPage(browser,touch=false,query='',configure){
     window.hook=()=>{
       const ws=streams.at(-1),f=active.frame.contentWindow,receive=f.receive;
       ws.received=[];ws.receivedSize=0;
-      f.receive=(bytes,echo)=>{
+      if(window.benchHook){
+        const ctx=f.document.querySelector('#term canvas').getContext('2d'),fill=ctx.fillText;
+        let reported=0;
+        ctx.fillText=function(...args){
+          const result=fill.apply(this,args);
+          const n=ws.receivedSize;
+          if(n>reported){
+            reported=n;
+            queueMicrotask(()=>window.benchHook(n));
+          }
+          return result;
+        };
+      }
+      f.receive=(bytes,...hints)=>{
         ws.received.push(new Uint8Array(bytes));ws.receivedSize+=bytes.length;
-        receive(bytes,echo);
+        receive(bytes,...hints);
         ws.observe?.(bytes);
       };
     };
@@ -322,14 +335,17 @@ async function measure(browser){
     const p=await createPage(browser,false,enabled?'':'?zstd=0');
     const startBytes=shapedBytes;
     const result=await p.evaluate(async({first,burst,idleCount})=>{
-      // Terminal-ready time through the exact renderer credit callback,
-      // without including the later 4 ms client credit coalescing timer.
-      let completed=0,resolve,target,watchdog;
+      // Observe both the write acknowledgement and the end of its actual
+      // canvas draw. The two can occur in either order.
+      let completed=0,painted=0,resolve,target,watchdog;
       const until=n=>new Promise((r,j)=>{
         resolve=r;target=n;
         watchdog=setTimeout(()=>j(Error('missing output '+completed+' of '+n)),6000);
       });
-      window.benchHook=true;
+      const finish=()=>{
+        if(completed>=target&&painted>=target){clearTimeout(watchdog);resolve(performance.now())}
+      };
+      window.benchHook=n=>{painted=n;finish()};
       const initial=until(first);
       const start=performance.now();
       openTab(rows[0]);
@@ -338,7 +354,7 @@ async function measure(browser){
         dispatch(m);
         if(m.op!=='credit')return;
         completed+=m.count;
-        if(completed>=target){clearTimeout(watchdog);resolve(performance.now())}
+        finish();
       };
       const firstMs=(await initial)-start,ws=streams[0];
       const firstBytes=ws.log.in.reduce((n,frame)=>n+frame[0],0);

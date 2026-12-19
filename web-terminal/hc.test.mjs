@@ -5,15 +5,16 @@ import vm from 'node:vm';
 
 const asset = name => readFileSync(new URL('../tunnel/internal/desktop/ui/' + name, import.meta.url), 'utf8');
 const script = asset('screen.js');
+const wasm = readFileSync(new URL('../tunnel/internal/desktop/ui/ghostty-vt.wasm', import.meta.url));
+const fetchLocalVT = async url => {
+    assert.equal(url, 'https://hc.amber.invalid/ghostty-vt.wasm');
+    return new Response(wasm, {headers:{'Content-Type':'application/wasm'}});
+};
 
 test('packaged Ghostty WASM loads offline and preserves split UTF-8, ANSI, and alternate screen state', async () => {
     const context = {
         self: { location: 'https://hc.amber.invalid/index.html' }, URL, Uint8Array,
-        TextDecoder, TextEncoder, WebAssembly,
-        fetch: url => {
-            assert.ok(url.startsWith('data:application/wasm;base64,'));
-            return fetch(url);
-        }
+        TextDecoder, TextEncoder, WebAssembly, fetch: fetchLocalVT
     };
     vm.runInNewContext(asset('ghostty-web.js'), context);
     const ghostty = context.GhosttyWeb;
@@ -39,11 +40,31 @@ test('packaged Ghostty WASM loads offline and preserves split UTF-8, ANSI, and a
 // WASM key names and modifier bits, rather than duplicating the key table.
 const encoderContext = {
     self:{location:'https://hc.amber.invalid/index.html'}, URL, Uint8Array,
-    TextDecoder, TextEncoder, WebAssembly, fetch
+    TextDecoder, TextEncoder, WebAssembly, fetch: fetchLocalVT
 };
 vm.runInNewContext(asset('ghostty-web.js'), encoderContext);
 const ghostty = encoderContext.GhosttyWeb;
 await ghostty.init();
+
+test('one compiled Ghostty program creates independent terminal memory and state', async () => {
+    const program = await WebAssembly.compile(wasm);
+    assert.deepEqual(WebAssembly.Module.imports(program),[{module:'env',name:'log',kind:'function'}]);
+    for (const key of ['name','.debug_str','.debug_info','.debug_line'])
+        assert.equal(WebAssembly.Module.customSections(program,key).length,0);
+    const make = async () => new ghostty.Ghostty(await WebAssembly.instantiate(program,{env:{log(){}}}));
+    const left = await make(), right = await make();
+    assert.notEqual(left.memory.buffer,right.memory.buffer);
+    const a = left.createTerminal(40,10), b = right.createTerminal(32,8);
+    try {
+        a.write('first\x1b[?1049h');
+        b.write('second');
+        assert.ok(a.isAlternateScreen());
+        assert.ok(!b.isAlternateScreen());
+        assert.equal(b.getLine(0)[0].codepoint, 's'.charCodeAt(0));
+        a.write('\x1b[?1049l');
+        assert.equal(a.getLine(0)[0].codepoint, 'f'.charCodeAt(0));
+    } finally { a.free(); b.free(); }
+});
 
 async function boot(init = async () => {}, scale = 1, hash = "", animated = false) {
     const msgs = [], elements = {}, handlers = {};
@@ -715,11 +736,74 @@ test('mouse needs local opt-in and live SGR tracking, never clicks on scroll or 
     h.touchstart(touch(100)); t.sgr=false; end(); t.sgr=true; tap();
     assert.deepEqual(input(),[]);
     assert.equal(e.mouse['aria-pressed'],'false');
-    e.layer.onclick(); e.mouse.onclick(); t.offset=6; t.scrolled(); t.offset=0; tap();
+    e.layer.onclick(); e.mouse.onclick(); t.offset=6; t.scrolled(); tap();
+    assert.equal(e.mouseButtons.dataset.paused,'true');
     assert.deepEqual(input(),[]);
-    e.layer.onclick(); e.mouse.onclick(); h.blur(); tap();
+    t.offset=0; t.scrolled(); tap();
+    assert.equal(e.mouseButtons.dataset.paused,'false');
+    assert.deepEqual(input(),['\x1b[<0;5;7M\x1b[<0;5;7m']);
+    h.blur(); tap();
     assert.deepEqual(input(),[]);
     assert.ok(!t.focused);
+    h.pagehide();
+});
+
+test('touch mouse has one-shot right click, keeps history local, and never crosses a mode transition', async () => {
+    const {window,terminal:t,elements:e,handlers:h,msgs,idleTimers}=await boot();
+    t.renderer.getCanvas=()=>({getBoundingClientRect:()=>({left:10,top:8,width:280,height:450})});
+    window.enableInput();
+    t.tracking=t.sgr=true;
+    t.modes=[1003];
+    const actions=[];
+    window.amberTerminal.tap=()=>actions.push('tap');
+    window.amberTerminal.activateAt=()=>{actions.push('local');return true};
+    const input=()=>msgs.splice(0).filter(m=>m.op==='input').map(m=>m.text);
+    const down=()=>h.touchstart(touch(100));
+    const up=()=>h.touchend({...touch(100,60),changedTouches:touch(100).touches});
+    const tap=()=>{down();up()};
+    const enter=()=>{pointerTap(e.grip);pointerTap(e.mouse)};
+    const right=()=>pointerTap(e.mouseRight);
+    const leftReport='\x1b[<0;5;7M\x1b[<0;5;7m';
+    enter();
+    assert.equal(e.mouseButtons.hidden,false);
+    assert.equal(e.mouseLeft['aria-pressed'],'true');
+    assert.equal(idleTimers.size,0);
+    right();
+    assert.equal(e.mouseRight['aria-pressed'],'true');
+    tap();
+    assert.deepEqual(input(),['\x1b[<2;5;7M\x1b[<2;5;7m']);
+    assert.equal(e.mouseLeft['aria-pressed'],'true');
+    assert.deepEqual(actions,[]);
+    tap();
+    assert.deepEqual(actions.splice(0),['local']);
+    delete window.amberTerminal.activateAt;
+    right(); right(); tap();
+    right(); pointerTap(e.mouseLeft); tap();
+    right(); down(); h.touchcancel(); up(); tap();
+    assert.deepEqual(input(),[leftReport,leftReport,leftReport]);
+    right(); down(); t.scrollToLine(5); up(); tap();
+    window.receive('QQ==');
+    assert.equal(e.mouseButtons.dataset.paused,'true');
+    assert.deepEqual(input(),[]);
+    assert.deepEqual(actions,[]);
+    t.scrollToBottom(); tap();
+    assert.deepEqual(input(),[leftReport]);
+    // Even a rapid switch back to the same coordinates cannot commit.
+    right(); down(); pointerTap(e.grip); enter(); up();
+    right(); down(); t.buffer.active.type='alternate'; window.receive('QQ=='); up();
+    assert.equal(e.mouseButtons.hidden,true);
+    enter(); right(); down(); window.suspendTerminal(); up();
+    assert.equal(e.mouseButtons.hidden,true);
+    assert.deepEqual(input(),[]);
+    assert.deepEqual(actions,[]);
+    enter();
+    assert.equal(window.dismissKeyPanel(),true);
+    assert.equal(window.dismissKeyPanel(),false);
+    tap();
+    assert.deepEqual(actions,['tap']);
+    t.modes=[1000,1016]; enter();
+    assert.equal(e.mouseButtons.hidden,true);
+    assert.deepEqual(input(),[]);
     h.pagehide();
 });
 
@@ -1130,6 +1214,22 @@ test('only returned foreground output can paint early, credit still belongs to t
     await new Promise(r=>setTimeout(r,10));
     assert.equal(t.passes,before+2);
     assert.equal(frames.size,0);
+    handlers.pagehide();
+});
+
+test('a cheap reply to another key can cancel the fragment timer without a second paint',async()=>{
+    const {window,terminal:t,step,frames,handlers}=await boot(undefined,2,'',true);
+    step(0);
+    const before=t.passes;
+    window.receive('YQ==',true,true);
+    window.receive('Yg==',true,false);
+    assert.equal(t.passes,before+1);
+    window.receive('Yw==',true,true);
+    assert.equal(t.passes,before+2);
+    assert.equal(frames.size,0);
+    step(16);
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(t.passes,before+2);
     handlers.pagehide();
 });
 

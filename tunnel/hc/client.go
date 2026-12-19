@@ -165,3 +165,32 @@ func (c *Client) Read() ([]byte, error) {
 	_, err := io.ReadFull(c.reader, b[9:])
 	return b, err
 }
+
+// DrainBufferedOutput copies only complete, consecutive data frames already
+// buffered for this attachment. It never reads the pipe, waits for more data,
+// or consumes a partial frame, another channel, a control, or a short reply.
+// Like Read, this must be called by the sole frame reader.
+func (c *Client) DrainBufferedOutput(channel int64, dst []byte, minimum int) int {
+	available := c.reader.Buffered()
+	if minimum < 1 || available < 9 || len(dst) < minimum {
+		return 0
+	}
+	frames, _ := c.reader.Peek(available)
+	written := 0
+	for len(frames) >= 9 {
+		if int64(binary.LittleEndian.Uint32(frames)) != channel || frames[4] != 0 {
+			break
+		}
+		n := int(binary.LittleEndian.Uint32(frames[5:]))
+		if n < minimum || n > maxFrame || n > len(frames)-9 || n > len(dst)-written {
+			break
+		}
+		written += copy(dst[written:], frames[9:9+n])
+		frames = frames[9+n:]
+	}
+	if written != 0 {
+		// Discard is non-blocking up to Buffered(). No borrowed slice escapes.
+		_, _ = c.reader.Discard(available - len(frames))
+	}
+	return written
+}

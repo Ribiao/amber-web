@@ -259,7 +259,7 @@ window.keyTools=(()=>{
         // Do not splice a late path into a different command, a fresh
         // connection, another tab or a modal. Never synthesize Enter.
         if(owner&&same&&active===owner&&owner.active()&&request.serial===owner.inputSerial&&
-           compose.hidden&&!document.hidden&&!document.querySelector('dialog[open]')&&text.length<=65536){
+           compose.hidden&&!pageActivity.hidden&&!document.querySelector('dialog[open]')&&text.length<=65536){
           owner.typeText(owner.bracketed()?'\x1b[200~'+text+'\x1b[201~':text);
           for(const next of batch)if(next.owner===owner&&next.serial===request.serial)next.serial=owner.inputSerial;
           warn(error||(images&&!regular.length?'已存入 '+context.name+' 的截图目录':'已粘贴 '+paths.length+' 个附件路径'));

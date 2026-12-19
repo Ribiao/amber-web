@@ -8,6 +8,49 @@ import (
 	"testing"
 )
 
+func TestDrainBufferedOutput(t *testing.T) {
+	frame := func(channel uint32, kind byte, text string) []byte {
+		p := make([]byte, 9+len(text))
+		binary.LittleEndian.PutUint32(p, channel)
+		p[4] = kind
+		binary.LittleEndian.PutUint32(p[5:], uint32(len(text)))
+		copy(p[9:], text)
+		return p
+	}
+	first, second := frame(3, 0, "abc"), frame(3, 0, "def")
+	for name, stop := range map[string][]byte{
+		"channel": frame(4, 0, "other"),
+		"end":     frame(3, 2, "end"),
+		"reply":   frame(3, 0, "x"),
+		"empty":   frame(3, 0, ""),
+		"header":  first[:7],
+		"partial": second[:10],
+		"too big": frame(3, 0, "larger than remaining room"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := bytes.Join([][]byte{first, second, stop}, nil)
+			c := NewClient()
+			defer c.Close()
+			c.reader = bufio.NewReader(bytes.NewReader(buf))
+			out := make([]byte, 12)
+			if c.DrainBufferedOutput(3, out, 3) != 0 || c.reader.Buffered() != 0 {
+				t.Fatal("unexpected read from underlying pipe")
+			}
+			if _, err := c.reader.Peek(len(buf)); err != nil {
+				t.Fatal(err)
+			}
+			n := c.DrainBufferedOutput(3, out, 3)
+			if n != 6 || string(out[:n]) != "abcdef" {
+				t.Fatal("unexpected payload", out[:n])
+			}
+			left, err := c.reader.Peek(c.reader.Buffered())
+			if err != nil || !bytes.Equal(left, stop) {
+				t.Fatal("frame after output was consumed", err)
+			}
+		})
+	}
+}
+
 func TestGuardrails(t *testing.T) {
 	c := NewClient()
 	defer c.Close()

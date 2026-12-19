@@ -9,7 +9,9 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
     args: ['--disable-background-networking', '--no-first-run'],
   });
   try {
-    for (const [dpr, font, width, height] of [
+    // Repeated getImageData can switch just one canvas to software
+    // rasterization mid-comparison. Fix the hint for both, test both paths.
+    for (const readback of [true,false]) for (const [dpr, font, width, height] of [
       [1, 14, 740, 520],
       [2.625, 10, 396, 554],
       [2, 15, 812, 548],
@@ -44,11 +46,27 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
           });
         // The harness supplies its own bridge to compare the two canvases.
         if(name==='surface.js')return r.fulfill({contentType:'text/javascript',body:''});
+        if(name==='ghostty-vt.wasm')return r.fulfill({contentType:'application/wasm',path:path.join(base,name)});
         let data = fs.readFileSync(
           name === 'screen.js' && process.argv[2] ? process.argv[2] : path.join(base, name),
         );
         if (name === 'screen.js')
-          data = 'window.amberTerminal={postMessage(){},bindDesktop(t){window.term=t}};\n' + data;
+          // Keep a scalar reference. Comparing two batched canvases would
+          // miss even a one-pixel error in the spacing of a long run.
+          data = `
+            window.amberTerminal={postMessage(){},bindDesktop(t){window.term=t}};
+            const canvas=HTMLCanvasElement.prototype,context=canvas.getContext;
+            canvas.getContext=function(type,options){
+              return context.call(this,type,type==='2d'?{...options,willReadFrequently:${readback}}:options);
+            };
+            const proto=CanvasRenderingContext2D.prototype,fill=proto.fillText;
+            if(window===parent.frames[1])delete proto.letterSpacing;
+            window.runs=0;
+            proto.fillText=function(text,...args){
+              if(/^[ -~]{4,}$/.test(text))window.runs++;
+              return fill.call(this,text,...args);
+            };
+          ` + data;
         return r.fulfill({
           body: data,
           contentType: name === 'surface.html' ? 'text/html' : 'text/javascript',
@@ -126,6 +144,26 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
           ).join('\r\n');
         const wipe = '\x1b[H\x1b[2J';
         await raf();
+        const ascii = 'iM <=> == ffi !...|' + '0123456789abcdef'.repeat(8);
+        await frame('mono', wipe + ascii + '\r\n\x1b[32mINFO\x1b[0m build task=' + ascii);
+        await frame('mixed', wipe + 'abc─x ▌世界 ' + ascii + ' e\u0301🙂𝄞\r\n' +
+          '\x1b[1;31mERROR\x1b[0m normal \x1b[4munderlined\x1b[0m ' +
+          '\x1b[7minverse\x1b[0m\x1b]8;;https://example.com\x07link text\x1b]8;;\x07');
+        await frame('palette', w => w.setCodexContrast(true));
+        await frame('contrast', wipe + '\x1b[48;2;246;246;246m\x1b[38;2;22;22;22mab A12 abcd ABC 2026\x1b[0m ' + ascii);
+        await frame('palette-off', w => w.setCodexContrast(false));
+        await frame('selection', w => w.term.select(2, 0, 14));
+        await frame('deselect', w => w.term.clearSelection());
+        await frame('fills', wipe + '\x1b[48;2;11;32;93mOne  two 🚀 三 \x1b[7m FLIP \x1b[27m normal' +
+          '\x1b[48;5;155m foreground \x1b[9mstrike\x1b[29m\x1b[2m faint\x1b[0m   ' + ascii);
+        const printable = Array.from({length:95},(_,i)=>String.fromCharCode(32+i)).join('');
+        const initial = t.options.fontSize;
+        for (let size = 10; size <= 18; size++) {
+          await frame('font-' + size, w => w.setTerminalFontSize(size));
+          await frame('ascii-' + size, wipe + printable.repeat(2) + '\r\n' + ascii + '中🙂');
+        }
+        await frame('font-reset', w => w.setTerminalFontSize(initial));
+        out.runs = [a.runs,b.runs];
         await frame('seed', wipe + lines(rows - 1, 'row '));
         await frame('erase', '\x1b[2;2H\x1b[K');
         await frame('clear', wipe);
@@ -179,8 +217,9 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
         await frame('final', wipe);
         return out;
       });
-      console.log(JSON.stringify({ dpr, ...results }));
-      if (results.count || results.half || !results.committed || !results.timeout) process.exitCode = 1;
+      console.log(JSON.stringify({ readback, dpr, ...results }));
+      if (results.count || results.half || !results.committed || !results.timeout ||
+          !results.runs[0] || results.runs[1]) process.exitCode = 1;
       const imgs = process.env.DIFF_DIR && (await p.evaluate(() => window.shots));
       if (imgs)
         imgs.forEach((data, i) =>

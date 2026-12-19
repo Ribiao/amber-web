@@ -224,7 +224,20 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if a.Op == "list" {
+		// Older servers close unknown control messages. Advertise support
+		// on the list request that precedes both kinds of WebSocket.
+		w.Header().Set("Amber-Resume", "1")
+	}
 	json.NewEncoder(w).Encode(result)
+}
+
+// A single, client-initiated liveness check after a network change or
+// resume. This message never reaches HC or the terminal byte stream.
+func replyProbe(ctx context.Context, ws *websocket.Conn) error {
+	write, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	return ws.Write(write, websocket.MessageText, []byte(`"alive"`))
 }
 
 func (s *server) socket(w http.ResponseWriter, r *http.Request) {
@@ -237,18 +250,30 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	if r.URL.Path == "/events" {
-		closed := ws.CloseRead(ctx)
+		// The event channel still accepts no workspace or terminal actions.
+		ws.SetReadLimit(128)
+		go func() {
+			defer cancel()
+			for {
+				kind, data, err := ws.Read(ctx)
+				var msg struct{ Op string }
+				if err != nil || kind != websocket.MessageText || json.Unmarshal(data, &msg) != nil ||
+					msg.Op != "probe" || replyProbe(ctx, ws) != nil {
+					return
+				}
+			}
+		}()
 		events, unsub := s.subscribe()
 		defer unsub()
 		for {
 			select {
-			case <-closed.Done():
+			case <-ctx.Done():
 				return
 			case msg, ok := <-events:
 				if !ok {
 					return
 				}
-				write, stop := context.WithTimeout(closed, 5*time.Second)
+				write, stop := context.WithTimeout(ctx, 5*time.Second)
 				err := wsjson.Write(write, ws, msg)
 				stop()
 				if err != nil {
@@ -317,6 +342,10 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 			var frame [4]byte
 			switch msg.Op {
+			case "probe":
+				if replyProbe(ctx, ws) != nil {
+					return
+				}
 			case "enableOutput":
 				if output == nil || !a.DeferOutput || msg.Output != outputZstd || output.enabled.Swap(true) {
 					return
@@ -347,6 +376,7 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+	var joined []byte
 	for {
 		p, err := c.Read()
 		if err != nil {
@@ -362,7 +392,21 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 		if p[4] != 0 || len(p) == 9 {
 			continue
 		}
-		for data := p[9:]; len(data) > 0; {
+		data := p[9:]
+		// The local adapter often delivers many ~1 KiB fragments from one
+		// write. Drain only data already in its reader, never hold a small
+		// interactive reply or introduce a batching timer.
+		const fragment = 512
+		if len(data) >= fragment && len(data) <= outputChunk-fragment {
+			if joined == nil {
+				joined = make([]byte, outputChunk)
+			}
+			if n := c.DrainBufferedOutput(channel, joined[len(data):], fragment); n > 0 {
+				copy(joined, data)
+				data = joined[:len(data)+n]
+			}
+		}
+		for len(data) > 0 {
 			n := min(len(data), outputChunk)
 			// HC credit and the unread cap are always in original bytes.
 			if pending.Add(int64(n)) > 2<<20 {

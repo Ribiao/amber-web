@@ -41,7 +41,7 @@ window.amberImages=(()=>{
     // Serial decode, no second network transfer. Discard the bitmap as
     // soon as the bounded thumbnail has been drawn.
     decode=decode.then(async()=>{
-      if(!entries.includes(item)||selected!==key||document.hidden)return;
+      if(!entries.includes(item)||selected!==key||pageActivity.hidden)return;
       const bitmap=await createImageBitmap(file,{resizeWidth:96,resizeQuality:'high'});
       try{
         if(!entries.includes(item))return;

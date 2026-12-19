@@ -74,8 +74,9 @@ def plan():
         tag = os.environ["GITHUB_REF_NAME"]
         check_tag(tag, current)
         version = tag[1:]
-    # 35 was the last manually issued build. Reruns retain the same number.
-    output(version, str(35 + int(os.environ["GITHUB_RUN_NUMBER"])))
+    # Run 1 was a rehearsal (36), followed by local builds 37 and 38.
+    # Start at 39 for run 2. Reruns retain the same number.
+    output(version, str(37 + int(os.environ["GITHUB_RUN_NUMBER"])))
 
 
 def verify_bundle(path):

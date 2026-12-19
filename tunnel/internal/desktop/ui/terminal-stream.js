@@ -1,20 +1,29 @@
 'use strict';
-// Only the compiled module is shared. Each attachment gets a fresh,
-// size-limited decoder. HC input, replies, credit and files stay unchanged.
-window.amberStream=(()=>{
-  const format='zstd-stream-v1',max=65536;
-  const url='/zstd.wasm'+new URL(document.currentScript.src).search;
-  const mode=new URLSearchParams(location.search).get('zstd');
-  const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
-  let disabled=mode==='0'||(local&&mode!=='1')||!window.WebAssembly;
-  let module;
+// Keep one compiled program per workspace document. Fetch on the first
+// attachment only. Failed fetches must not poison subsequent attempts.
+function terminalProgram(file){
+  const url='/'+file+new URL(document.currentScript.src).search;
+  let pending;
   async function compile(){
-    const response=await fetch(url,{signal:AbortSignal.timeout(15000)});
-    if(!response.ok)throw Error('zstd unavailable');
+    const signal=globalThis.AbortSignal?.timeout?.(15000);
+    const response=await fetch(url,{signal});
+    if(!response.ok)throw Error(file+' unavailable');
     if(WebAssembly.compileStreaming&&response.headers.get('content-type')==='application/wasm')
       return WebAssembly.compileStreaming(response);
     return WebAssembly.compile(await response.arrayBuffer());
   }
+  return ()=>pending??=compile().catch(()=>{pending=null;return null});
+}
+window.amberVt=terminalProgram('ghostty-vt.wasm');
+
+// Only the compiled module is shared. Each attachment gets a fresh,
+// size-limited decoder. HC input, replies, credit and files stay unchanged.
+window.amberStream=(()=>{
+  const format='zstd-stream-v1',max=65536;
+  const decoderProgram=terminalProgram('zstd.wasm');
+  const mode=new URLSearchParams(location.search).get('zstd');
+  const local=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+  let disabled=mode==='0'||(local&&mode!=='1')||!window.WebAssembly;
   function size(n){
     if(n<1024)return n+' B';
     if(n<1048576)return (n/1024).toFixed(1)+' KiB';
@@ -27,9 +36,9 @@ window.amberStream=(()=>{
     let plain=0,wire=0;
     // Start in parallel with the renderer. Loading never holds the WebSocket
     // handshake or the first byte of normal uncompressed output.
-    module??=compile().catch(()=>{disabled=true});
-    module.then(compiled=>{
-      if(closed||disabled||!compiled)return;
+    decoderProgram().then(compiled=>{
+      if(!compiled){disabled=true;return}
+      if(closed||disabled)return;
       try{
         const d=new WebAssembly.Instance(compiled).exports;
         if(!d.reset())throw Error('invalid decoder');

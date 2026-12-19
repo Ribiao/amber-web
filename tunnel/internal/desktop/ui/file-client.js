@@ -1,4 +1,13 @@
 'use strict';
+
+// Keep downloads in the top-level browsing context. Both the file browser
+// and terminal use the native download handler, without buffering the file.
+function downloadAnchor(url,name){
+  const a=document.createElement('a');
+  a.href=url;a.download=name;
+  return a;
+}
+
 // The service and the device showing the Web UI can use different path
 // separators. Only remote absolute paths use the remote convention.
 // Protocol fields such as ".amber/screenshots" always use forward slashes.

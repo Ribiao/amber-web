@@ -2,14 +2,14 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src data:; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;position:fixed;inset:0;background:#121619;color:#edece9;display:flex;flex-direction:column;font:14px system-ui;overscroll-behavior:none}
 #term{position:relative;outline:0;caret-color:transparent;touch-action:none;flex:1;min-height:0;margin:4px 5px 0 9px;overflow:hidden}
 #term::after{content:"";position:absolute;right:3px;top:var(--thumb-pos,0%);transform:translateY(calc(0% - var(--thumb-pos,0%)));height:var(--thumb-size,0px);width:3px;border-radius:2px;background:#c5d0d666;pointer-events:none}
-#term canvas{display:block;touch-action:none}
+#term canvas{display:block;touch-action:none;cursor:text}
 #term:empty::before{content:"正在加载 Ghostty…";position:absolute;top:44%;width:100%;text-align:center;color:#dbb994}
 [hidden]{display:none!important}
 /* The control strip owns the anchor. Opening a tray never moves a control
@@ -48,13 +48,25 @@ button svg{pointer-events:none;flex:none}
 #access #grip{flex:0 0 48px;height:48px;color:var(--warm);cursor:grab;pointer-events:auto}
 #grip::before{background:#ffbf701c}
 #grip svg{transform:scaleX(1)}
-#dock[data-parked=true] #access::before{inset:0 0 0 calc(100% - 48px);background:#152029ad}
-#dock[data-parked=true][data-side=left] #access::before{inset:0 calc(100% - 48px) 0 0}
+#dock[data-parked=true] #access::before{inset:0 0 0 calc(100% - var(--parked,48px));background:#152029ad}
+#dock[data-parked=true][data-side=left] #access::before{inset:0 calc(100% - var(--parked,48px)) 0 0}
 #dock[data-parked=true][data-side=left] #grip svg{transform:scaleX(1)}
 #dock[data-parked=true][data-side=left] :is(#main,#actions){transform:translateX(-10px);clip-path:inset(0 100% 0 0)}
 #dock[data-parked=true] :is(#main,#actions){visibility:hidden;opacity:0;pointer-events:none;transform:translateX(12px);clip-path:inset(0 0 0 100%)}
 #dock[data-parked=true] #grip svg{transform:scaleX(-1)}
-#dock[data-parked=true][data-direct=true] #grip::before,#dock[data-parked=true][data-mouse=true] #grip::before{box-shadow:inset 0 0 0 1.5px var(--warm)}
+#dock[data-parked=true][data-direct=true] #grip::before{box-shadow:inset 0 0 0 1.5px var(--warm)}
+#dock[data-mouse=true]{--parked:148px}
+#dock[data-mouse=true] #access::before{background:var(--glass);border-color:#ffca8461}
+#dock[data-mouse=true] #grip svg{transform:none}
+#dock[data-mouse=true] #grip .expand,#dock:not([data-mouse=true]) #grip .exit{display:none}
+#mouseButtons{position:relative;display:flex;align-items:center;flex:0 0 100px;padding-left:4px;pointer-events:auto}
+#dock[data-side=left] #mouseButtons{padding:0 4px 0 0}
+#mouseButtons button{font-size:13px;font-weight:600}
+#mouseButtons button::before{width:44px;border-radius:17px;height:34px}
+#mouseButtons button[aria-pressed=true]::before{box-shadow:inset 0 0 0 1px #ffca8466}
+#mouseButtons span{display:none;flex:1;font-size:13px;color:#c9d3da;text-align:center}
+#mouseButtons[data-paused=true] span{display:block}
+#mouseButtons[data-paused=true] button{display:none}
 #draft[data-pending=true]::after,#dock[data-parked=true][data-pending=true] #grip::after{content:"";position:absolute;right:5px;top:5px;width:7px;height:7px;background:var(--warm);border-radius:50%;box-shadow:0 0 0 1.5px #17222a}
 #access button:active::before{background:#ffc0784a}
 #access button:focus-visible{outline:1.5px solid var(--warm);outline-offset:-4px}
@@ -134,13 +146,18 @@ html:not(.touch) #term{margin:10px 6px 6px 16px}
 </span>
 <span id="actions" inert>
 <button id="draft" aria-label="输入草稿与附件"><svg viewBox="0 0 24 24"><path d="M13 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4 8.2-8.2a2.12 2.12 0 0 1 3 3L13 14z"/></svg></button>
-<button id="mouse" aria-label="鼠标点击" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg></button>
+<button id="mouse" aria-label="进入鼠标模式" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg></button>
 <button id="direct" aria-label="打开直输键盘" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="3"/><path d="M5.8 9h.1M9.9 9h.1M14 9h.1M18.1 9h.1M5.8 12.3h.1M9.9 12.3h.1M14 12.3h.1M18.1 12.3h.1M8.5 15.6h7"/></svg></button>
 <button id="back" data-key="back" aria-label="退格"><svg width="22" height="18" viewBox="0 0 24 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h12q2 0 2 2v12q0 2-2 2H9L1 10Z"/><path d="m11 7 6 6m0-6-6 6"/></svg></button>
 <button data-variants="" id="enter" data-key="enter" aria-label="终端回车"><svg width="24" height="22" viewBox="0 0 24 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4v8a2 2 0 0 1-2 2H3m5-5-5 5 5 5"/></svg></button>
 <button id="layer" aria-label="更多组合键" aria-expanded="false" aria-controls="edit"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></button>
 </span>
-<button id="grip" aria-label="展开终端工具栏，长按移动" aria-expanded="false" aria-controls="actions main"><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button>
+<span id="mouseButtons" role="group" aria-label="鼠标模式" hidden>
+<button id="mouseLeft" aria-pressed="true">左键</button>
+<button id="mouseRight" aria-pressed="false" aria-label="右键，仅下一次点击">右键</button>
+<span>鼠标已暂停</span>
+</span>
+<button id="grip" aria-label="展开终端工具栏，长按移动" aria-expanded="false" aria-controls="actions main"><svg viewBox="0 0 24 24"><path class="expand" d="m9 5 7 7-7 7"/><path class="exit" d="m6 6 12 12M18 6 6 18"/></svg></button>
 </div>
 </nav>
 <section id="tray" aria-label="终端快捷键">

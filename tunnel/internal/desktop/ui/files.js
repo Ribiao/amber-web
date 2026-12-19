@@ -131,7 +131,7 @@ window.amberFiles=(()=>{
     }finally{clearTimeout(timeout);if(reading===req){reading=null;sync()}}
   }
   function download(name){
-    const a=node('a');a.href=client.download(folder,name);a.download=name;
+    const a=downloadAnchor(client.download(folder,name),name);
     a.title='下载';a.setAttribute('aria-label','下载 '+name);a.append(icon('download'));return a;
   }
   function entry({Name:name,Size:bytes}){

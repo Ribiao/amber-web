@@ -310,6 +310,13 @@ func TestOutputSocket(t *testing.T) {
 					t.Fatal("legacy data changed")
 				}
 			}
+			// A resume probe is local to Amber. It cannot turn into terminal
+			// input, refill the HC window, or advance the compression stream.
+			send(map[string]string{"op": "probe"})
+			var pong string
+			if err := wsjson.Read(ctx, ws, &pong); err != nil || pong != "alive" {
+				t.Fatal("resume probe", pong, err)
+			}
 			// Counting compressed bytes here would reject this valid credit
 			// and break the next keypress. The bridge still enforces overcredit.
 			credit(3 * len(block))

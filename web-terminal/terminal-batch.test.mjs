@@ -7,7 +7,7 @@ const source=readFileSync(new URL('../tunnel/internal/desktop/ui/terminal-batch.
 const K=1024;
 function harness(rate=.9){
   let at=0,stamp=0,id=0,visible=true,errors=0,decoded=0;
-  const frames=new Map(),writes=[],priority=[],memory=new Uint8Array(64*K);
+  const frames=new Map(),writes=[],priority=[],first=[],memory=new Uint8Array(64*K);
   const ctx={
     window:{},performance:{now:()=>at},
     requestAnimationFrame:fn=>{frames.set(id,fn);return id++},
@@ -24,17 +24,17 @@ function harness(rate=.9){
       memory.set(part.data);
       return memory.subarray(0,part.length);
     },
-    receive(b,echo){writes.push(Buffer.from(b));priority.push(echo);at+=rate*b.length/(64*K)},
+    receive(b,echo,reply){writes.push(Buffer.from(b));priority.push(echo);first.push(reply);at+=rate*b.length/(64*K)},
     invalid(){errors++;queue.clear()}
   });
-  return {queue,frames,writes,priority,
+  return {queue,frames,writes,priority,first,
     get decoded(){return decoded},get errors(){return errors},
     set rate(value){rate=value},
     push(b){queue.push(b)},
     hide(){visible=false;queue.pause()},
     show(){visible=true;queue.resume()},
-    frame(dt=1000/60){
-      stamp+=dt;at=Math.max(stamp,at);
+    frame(dt=1000/60,delay=0){
+      stamp+=dt;at=Math.max(stamp+delay,at);
       for(const [i,fn] of [...frames])if(frames.delete(i))fn(stamp);
     },
     finish(){for(let i=0;frames.size&&i<500;i++)this.frame();assert.equal(frames.size,0)}
@@ -76,6 +76,7 @@ test('echo priority requires actual output and is bounded across raw and compres
   assert.deepEqual(h.priority,[true,true,true]);
   h.finish();
   assert.deepEqual(h.priority,[true,true,true,false]);
+  assert.deepEqual(h.first,[true,false,false,false]);
   assert.deepEqual(Buffer.concat(h.writes),data);
   h.queue.expectEcho();h.frame(400);h.push(Buffer.from('late'));
   h.queue.expectEcho();h.hide();h.push(Buffer.from('parked'));h.show();h.finish();
@@ -101,6 +102,7 @@ test('delayed replies to several keys keep priority across separate frames, then
     h.queue.beforePaint();
   }
   assert.deepEqual(h.priority,[true,true,true,true,false]);
+  assert.deepEqual(h.first,[true,true,true,true,false]);
   h.finish();
 });
 
@@ -121,6 +123,94 @@ test('burst processing grows with spare time and shrinks after an expensive writ
   assert.ok(h.writes.at(-1).length<=48*K);
   h.finish();
   assert.equal(size(h.writes),30*64*K);
+});
+
+test('a fast sustained burst uses available frame time, then falls back on a missed frame or gesture',()=>{
+  const h=harness(.5);
+  h.hide();
+  for(let i=0;i<32;i++)h.push(Buffer.alloc(64*K,i));
+  h.show();
+  function advance(dt){
+    const before=size(h.writes);h.frame(dt);return size(h.writes)-before;
+  }
+  assert.equal(advance(),256*K);
+  assert.equal(advance(),512*K);
+  assert.equal(advance(48),256*K);
+  h.queue.gesture();
+  assert.equal(advance(),256*K);
+  h.hide();h.show();
+  assert.equal(advance(),256*K);
+  h.finish();
+  assert.equal(size(h.writes),2048*K);
+});
+
+test('repeated log fragments join before paint, while echoes and gestures never wait for another packet',()=>{
+  const h=harness(),head=Buffer.alloc(1024,65),body=Buffer.alloc(22*K,66);
+  h.push(body);h.frame(50);
+  h.push(head);
+  assert.equal(h.writes.length,1);
+  h.frame(1); // same burst as the head
+  h.push(block(body));h.frame();
+  assert.ok(h.writes[1].equals(Buffer.concat([head,body])));
+  h.frame(50);h.push(head);h.frame(1);h.frame();
+  assert.ok(h.writes[2].equals(head),'no subsequent packets');
+  h.frame(50);h.push(body);h.frame(50);
+  h.queue.expectEcho();h.push(head);
+  assert.equal(h.priority.at(-1),true);
+  h.frame(50);h.queue.gesture();h.push(head);
+  assert.equal(h.writes.length,6);
+  h.hide();h.show();h.push(head);
+  assert.equal(h.writes.length,7);
+});
+
+test('affordable large tails join the current paint without overrunning its budget',()=>{
+  const h=harness(.7);
+  h.push(Buffer.alloc(32*K));h.push(block(Buffer.alloc(23*K)));
+  h.queue.beforePaint();
+  assert.equal(size(h.writes),55*K);
+  assert.equal(h.frames.size,0);
+  const slow=harness(9);
+  slow.push(Buffer.alloc(32*K));slow.push(Buffer.alloc(23*K));
+  slow.queue.beforePaint();
+  assert.ok(size(slow.writes)>=32*K&&size(slow.writes)*9/(64*K)<=1000/60*.4);
+  slow.finish();
+  assert.equal(size(slow.writes),55*K);
+});
+
+test('measured paint cost returns spare time to parsing only during a continuous burst',()=>{
+  const frameBytes=paint=>{
+    const h=harness(2);
+    h.hide();
+    for(let i=0;i<28;i++)h.push(Buffer.alloc(64*K,i));
+    h.show();h.frame();
+    const before=size(h.writes);
+    h.queue.afterPaint(paint);
+    h.frame();
+    return size(h.writes)-before;
+  };
+  assert.ok(frameBytes(1)>frameBytes(NaN));
+  assert.ok(frameBytes(11)<frameBytes(NaN));
+  assert.ok(frameBytes(1)<=320*K);
+});
+
+test('a late callback spends less of the same frame and catches up when on time',()=>{
+  const h=harness(2);
+  h.hide();
+  const input=Array.from({length:30},(_,i)=>Buffer.alloc(64*K,i));
+  for(const b of input)h.push(b);
+  h.show();h.frame();h.queue.afterPaint(2);
+  function frame(delay){
+    const before=size(h.writes);
+    h.frame(1000/60,delay);
+    return size(h.writes)-before;
+  }
+  const normal=frame(0),late=frame(6),missed=frame(18);
+  assert.ok(normal>late&&late>missed&&missed>0);
+  // The previous 18 ms delay also spills into the following callback.
+  assert.ok(frame(0)>missed);
+  assert.equal(frame(0),normal);
+  h.finish();
+  assert.deepEqual(Buffer.concat(h.writes),Buffer.concat(input));
 });
 
 test('gestures and high refresh rates leave extra time for drawing and input',()=>{
