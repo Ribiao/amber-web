@@ -61,10 +61,13 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
   // Start conservatively. On sustained, on-time frames, use actual canvas
   // cost to share the deadline between parsing and painting. Preserve at
   // least a fifth of a frame for input/compositing, more during gestures.
-  function budget(at){
+  function budget(at,delay=0){
     if(at<gestureUntil)return interval*.18;
-    if(limitBytes===frameCap||paintMs===null)return Math.min(7,interval*.4);
-    return Math.max(interval*.22,Math.min(10,interval*.6,interval*.8-paintMs));
+    const cap=limitBytes===frameCap||paintMs===null?Math.min(7,interval*.4):Math.min(10,interval*.6);
+    // Other callbacks may have spent much of this frame before our turn.
+    // Keep making progress even if the frame deadline has already passed.
+    const left=interval*.8-(paintMs??0)-delay;
+    return Math.min(cap,Math.max(interval*.22,left));
   }
   function target(ms){
     // Aim for two writes per working budget. Keep the first sample small
@@ -99,11 +102,14 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     // (e.g. an escape or a UTF-8 character). Bound that allowance so a
     // single key cannot put a log stream into per-packet rendering.
     const echo=interactive&&echoParts>0&&!backlog&&shortReply(chunk);
+    // Only the first part of each expected reply can skip the fragment
+    // coalescer. The last two slots belong to split output, not new keys.
+    const firstReply=echo&&echoParts>2;
     // Key repeats can get ahead of the socket. Leave room for up to
     // three more outstanding replies, then only for a split character.
     if(echo&&--echoParts)echoUntil=Math.min(echoUntil,start+(echoParts>=3?48:6));
     else echoUntil=echoParts=0;
-    receive(chunk,echo);
+    receive(chunk,echo,firstReply);
     const ms=now()-start;
     spent+=ms;submitted+=chunk.length;
     if(chunk.length>=step)bulkUntil=start+120;
@@ -137,7 +143,7 @@ window.createTerminalBatcher=function({visible,decode,receive,invalid}){
     // dominates on slower devices. A miss, resume or gesture immediately
     // restores the smaller ceiling without waiting for cost to converge.
     limitBytes=dt>=4&&dt<=interval*1.25&&at>=gestureUntil&&cost>0?2*frameCap:frameCap;
-    const ms=budget(at);
+    const ms=budget(at,Math.max(0,at-stamp));
     while(backlog&&submitted<limitBytes&&visible()){
       const remaining=ms-spent;
       if(submitted&&(remaining<.4||remaining<cost*step))break;

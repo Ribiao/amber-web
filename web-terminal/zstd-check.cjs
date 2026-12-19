@@ -108,9 +108,9 @@ async function createPage(browser,touch=false,query='',configure){
           return result;
         };
       }
-      f.receive=(bytes,echo)=>{
+      f.receive=(bytes,...hints)=>{
         ws.received.push(new Uint8Array(bytes));ws.receivedSize+=bytes.length;
-        receive(bytes,echo);
+        receive(bytes,...hints);
         ws.observe?.(bytes);
       };
     };

@@ -46,6 +46,7 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
           });
         // The harness supplies its own bridge to compare the two canvases.
         if(name==='surface.js')return r.fulfill({contentType:'text/javascript',body:''});
+        if(name==='ghostty-vt.wasm')return r.fulfill({contentType:'application/wasm',path:path.join(base,name)});
         let data = fs.readFileSync(
           name === 'screen.js' && process.argv[2] ? process.argv[2] : path.join(base, name),
         );

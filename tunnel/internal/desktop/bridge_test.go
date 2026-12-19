@@ -62,6 +62,10 @@ func TestSurfaceAndAssets(t *testing.T) {
 			t.Fatal(path, w.Code)
 		}
 		if path == "/surface" {
+			csp := w.Header().Get("Content-Security-Policy")
+			if !strings.Contains(csp, "connect-src http://"+s.host+"/ghostty-vt.wasm;") {
+				t.Fatal("renderer must only fetch its own terminal module", csp)
+			}
 			b := w.Body.String()
 			if !strings.Contains(b, "surface.js") || strings.Index(b, "surface.js") >= strings.Index(b, "screen.js") {
 				t.Fatal("bridge must precede screen")

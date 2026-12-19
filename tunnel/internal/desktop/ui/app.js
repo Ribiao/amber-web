@@ -877,6 +877,8 @@ function openTab(t,retry=false){
     cached.dispose();
   }
   if(!lastScreen){notice('正在接入 '+t.Address+'…');set('dims','')}
+  // Start loading the VT in parallel with the iframe and optional decoder.
+  const engine=window.amberVt?.();
   const output=window.amberStream?.open();
   showCompression();
   const frame=node('iframe');frame.title='终端 '+t.Address;
@@ -897,7 +899,10 @@ function openTab(t,retry=false){
   const batches=window.createTerminalBatcher({
     visible:()=>view.active()&&!pageActivity.hidden,
     decode:p=>framed?output.decode(p):p,
-    receive:(bytes,echo)=>{received=true;retries=0;frame.contentWindow.receive(bytes,echo)},
+    receive:(bytes,echo,firstReply)=>{
+      received=true;retries=0;
+      frame.contentWindow.receive(bytes,echo,firstReply);
+    },
     invalid:invalidOutput
   });
   let connecting=true;
@@ -937,7 +942,7 @@ function openTab(t,retry=false){
   },15000);
   const send=message=>ws.send(JSON.stringify(message));
   const view=active={
-    frame,shortcut,warn,touchMode,inputSerial:0,pictures:pictureCache(k),output,
+    frame,shortcut,warn,touchMode,inputSerial:0,pictures:pictureCache(k),output,engine,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
     openLink:(href,review)=>{if(view.active())openTerminalLink(href,review)},

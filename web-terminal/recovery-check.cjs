@@ -8,7 +8,7 @@ async function until(test){
   for(let i=0;i<200;i++){if(test())return;await wait(20)}
   assert.fail('timeout: '+test);
 }
-async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation=false}={}){
+async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation=false,start=true}={}){
   const page=await browser.newPage({
     viewport:phone?{width:390,height:842}:{width:1200,height:810},
     isMobile:phone,hasTouch:phone,deviceScaleFactor:phone?2.625:1,
@@ -17,7 +17,7 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
   const terminals=Array.from({length:8},(_,i)=>({
     Address:'t'+(i+1),Created:100+i,Title:'shell',Group:'Demo',Program:'cat',State:'live',Folder:'/demo'
   }));
-  const peer={events:[],streams:[],errors:[],inputs:[],lists:0,ignore:new Set()};
+  const peer={events:[],streams:[],errors:[],inputs:[],lists:0,engines:0,engineDown:false,ignore:new Set()};
   page.on('pageerror',e=>peer.errors.push(e.message));
   // The emulated clock hides PerformanceNavigationTiming on history loads.
   if(!realNavigation)await page.clock.install();
@@ -30,6 +30,10 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
   },memory);
   await page.route('http://amber.test/**',route=>{
     const name=new URL(route.request().url()).pathname.slice(1)||'index.html';
+    if(name==='ghostty-vt.wasm'){
+      peer.engines++;
+      if(peer.engineDown)return route.fulfill({status:503,body:'offline'});
+    }
     if(name==='api'){
       assert.equal(route.request().postDataJSON().op,'list');
       peer.lists++;
@@ -70,8 +74,24 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,realNavigation
     await page.close();
     assert.deepEqual(peer.errors,[]);
   }
-  await open(1);
+  if(start)await open(1);
   return {page,peer,open,hide,close,terminals};
+}
+async function engineRecovery(browser){
+  const {page,peer,open,close}=await fixture(browser,{start:false});
+  assert.equal(peer.engines,0,'workspace list must not load the engine');
+  peer.engineDown=true;
+  await page.evaluate(()=>openTab(rows[0]));
+  await page.waitForFunction(()=>!active&&get('notice').textContent.includes('Ghostty'));
+  assert.equal(peer.streams.length,0,'do not attach if the renderer cannot start');
+  peer.engineDown=false;
+  await page.locator('#notice button').first().click();
+  await page.waitForFunction(()=>active?.active());
+  await open(2);
+  assert.equal(peer.engines,2,'retry only the failed request');
+  assert.equal(peer.streams.length,2);
+  await close();
+  console.log('PASS on-demand engine, failed fetch and retry across tabs');
 }
 async function cache(browser,phone,memory,slots){
   const {page,peer,open,close,terminals}=await fixture(browser,{phone,memory});
@@ -94,6 +114,7 @@ async function cache(browser,phone,memory,slots){
   await open(3);
   await page.clock.fastForward(91000);
   assert.deepEqual(await page.evaluate(()=>[warm.size,document.querySelectorAll('#stage iframe').length]),[0,1]);
+  assert.equal(peer.engines,1,'eviction and new terminal generations must reuse the module');
   await close();
   console.log('PASS',phone?'phone':'desktop',memory,'GiB hint, LRU, generation, oversized view and TTL');
 }
@@ -319,6 +340,7 @@ async function historyReturn(browser){
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
   try{
+    await engineRecovery(browser);
     await cache(browser,false,8,5);await cache(browser,true,4,3);await cache(browser,true,2,1);
     await recovery(browser,false);await recovery(browser,true);
     await androidHost(browser);

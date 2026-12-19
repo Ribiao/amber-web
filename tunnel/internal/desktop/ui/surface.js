@@ -189,6 +189,7 @@ window.amberTerminal = {
     if(owner.active())owner.tools()?.tap(point,owner);
   },
   touchMode,
+  engine:owner.engine,
   pictures:owner.pictures,
   active:owner.active,
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,

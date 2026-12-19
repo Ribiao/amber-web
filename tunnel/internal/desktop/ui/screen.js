@@ -859,13 +859,23 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
   }
   try {
     const el = document.getElementById('term');
-    const {init, Terminal, FitAddon} = window.GhosttyWeb;
-    // The pinned UMD includes its WASM as a data URL. Never request a
-    // terminal.attach until the renderer, input and flow control are ready.
-    await init();
+    const {init, Ghostty, Terminal, FitAddon} = window.GhosttyWeb;
+    let ghostty;
+    if (window.amberTerminal.engine) {
+      const compiled = await window.amberTerminal.engine;
+      if (!compiled) throw Error('Terminal engine unavailable');
+      // Share the compiled code only. The allocator, screen, scrollback
+      // and input encoder must belong to this one terminal.
+      const instance = await WebAssembly.instantiate(compiled, {env: {log() {}}});
+      ghostty = new Ghostty(instance);
+    } else {
+      // An older workspace can still create a frame after a server update.
+      await init();
+    }
     const validSize = n => Number.isInteger(n) && n >= 10 && n <= 18;
     const initialSize = Number(window.location.hash.slice(1));
     const term = new Terminal({
+      ghostty,
       fontSize: validSize(initialSize) ? initialSize : 10, fontFamily: 'monospace',
       theme: {background: '#121619', foreground: '#e7e8e9', cursor: '#ffc284'},
       scrollback: 5000, disableStdin: true, cursorBlink: false
@@ -1147,17 +1157,20 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       missedPaint = false;
       paint = requestAnimationFrame(drawFrame);
     }
-    function drawEcho(trailing = false) {
+    function drawEcho(firstReply, trailing = false) {
       if (paint === null || stopped || document.hidden || window.amberTerminal.active?.() === false ||
           term.getViewportY() > 0) return;
       // Several replies to one key may land together. Whichever runs
       // first (the frame or the short trailing timer) cancels the other.
       const now = performance.now();
       const remaining = echoGap - (now - lastEcho);
-      if (!trailing && remaining > 0) {
+      // Consecutive keys may reach the page in one burst. A pending timer
+      // for a previous key can otherwise cost the new reply a whole frame.
+      // Keep coalescing fragments and paints costing over a millisecond.
+      if (!trailing && remaining > 0 && !(firstReply && echoGap <= 2)) {
         if (echoTimer === null) echoTimer = setTimeout(() => {
           echoTimer = null;
-          drawEcho(true);
+          drawEcho(false, true);
         }, Math.ceil(remaining));
         return;
       }
@@ -1242,7 +1255,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       }
     };
     window.amberTerminal.onmessage = event => window.receive(event.data);
-    window.receive = (encoded, echo = false) => {
+    window.receive = (encoded, echo = false, firstReply = false) => {
       if (stopped) return;
       try {
         // Make a local-realm view for Ghostty's instanceof checks. The
@@ -1278,7 +1291,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         if (offset > 0 || !latest.hidden) indicator();
         // Paint only actual foreground output. The parser callback owns
         // credit even if the echo can be drawn immediately.
-        if (echo === true && !offset && bytes.length <= 4096) drawEcho();
+        if (echo === true && !offset && bytes.length <= 4096) drawEcho(firstReply);
         else cancelEcho();
       } catch (_) {
         fail();

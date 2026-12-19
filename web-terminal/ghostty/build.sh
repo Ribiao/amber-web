@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rebuild only the inline WASM. Production Go builds use the committed bundle.
+# Production Go builds embed the checked-in module. No compiler runs at install.
 set -euo pipefail
 archives="${1:-}"
 if [[ -n "$archives" ]]; then archives=$(cd "$archives" && pwd); fi
@@ -27,22 +27,36 @@ unpack ghostty ghostty-org/ghostty/tar.gz/5714ed07a1012573261b7b7e3ed2add9c15044
     cd "$work/ghostty"
     git apply --whitespace=nowarn ../ghostty-web/patches/ghostty-wasm-api.patch
     cat "$source_dir/links.zig" >> src/terminal/c/terminal.zig
-    zig build lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
+    # The upstream strip option covers native libraries only. Strip this
+    # specific WASM target too, including local paths in DWARF sections.
+    node <<'JS'
+const fs = require('node:fs'), file = 'src/build/GhosttyLibVt.zig';
+const code = fs.readFileSync(file, 'utf8');
+const marker = 'exe.entry = .disabled;';
+if (code.split(marker).length !== 2) throw Error('Unexpected Ghostty WASM target');
+fs.writeFileSync(file, code.replace(marker, marker + '\n    exe.root_module.strip = true;'));
+JS
+    zig build lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseFast
 )
-bundle=../../tunnel/internal/desktop/ui/ghostty-web.js
-node - "$bundle" "$work/ghostty/zig-out/bin/ghostty-vt.wasm" <<'JS'
+ui=../../tunnel/internal/desktop/ui
+node - "$ui" "$work/ghostty/zig-out/bin/ghostty-vt.wasm" <<'JS'
 const fs = require('node:fs'), crypto = require('node:crypto');
-const file = process.argv[2], source = fs.readFileSync(file, 'utf8');
-const payload = /(?<=base64,)[A-Za-z0-9+/=]{4096,}/g;
-const chunks = source.match(payload);
-if (chunks?.length !== 1 || crypto.createHash('sha256').update(source.replace(payload, '')).digest('hex')
-    !== '32c99fe7a46f1db2a214d2ca3279ff11a6c2cf69ac79be80143e790f42c44c3f')
+const file = process.argv[2] + '/ghostty-vt.wasm';
+const source = fs.readFileSync(process.argv[2] + '/ghostty-web.js');
+if (crypto.createHash('sha256').update(source).digest('hex')
+    !== '2b255bf8dfdde12df2ff9748eb545d08f20d4e5f5a31f2adda53128f0e4555d0')
     throw Error('Expected the pinned ghostty-web 0.4.0 UMD wrapper');
 const wasm = fs.readFileSync(process.argv[3]);
-const names = data => WebAssembly.Module.exports(new WebAssembly.Module(data)).map(e => e.name);
-const required = [...names(Buffer.from(chunks[0], 'base64')), 'amber_link_at', 'amber_row_continues'];
-const actual = names(wasm);
+const vt = new WebAssembly.Module(wasm);
+const names = mod => WebAssembly.Module.exports(mod).map(e => e.name + ':' + e.kind);
+const required = names(new WebAssembly.Module(fs.readFileSync(file)));
+const actual = names(vt);
 if (!required.every(name => actual.includes(name))) throw Error('Missing terminal exports');
-fs.writeFileSync(file, source.replace(payload, wasm.toString('base64')));
+const inputs = WebAssembly.Module.imports(vt);
+if (inputs.length !== 1 || inputs[0].module !== 'env' || inputs[0].name !== 'log' || inputs[0].kind !== 'function')
+    throw Error('Unexpected terminal imports');
+for (const section of ['.debug_info', '.debug_line', '.debug_str', 'name'])
+    if (WebAssembly.Module.customSections(vt, section).length) throw Error('Unstripped terminal WASM');
+fs.writeFileSync(file, wasm);
 JS
-shasum -a 256 "$bundle"
+shasum -a 256 "$ui/ghostty-vt.wasm"

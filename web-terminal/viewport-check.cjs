@@ -25,6 +25,7 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
       await page.route('http://localhost/**', route => {
         const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
         if (file === 'amber.svg')return route.fulfill({contentType:'image/svg+xml',body:load(file)});
+        if (file === 'ghostty-vt.wasm') return route.fulfill({path:path.join(ui,file),contentType:'application/wasm'});
         if (file === 'api') return route.fulfill({json:[{Address:'t1', Created:1, State:state, Program:'shell'}]});
         if (file === 'surface') return route.fulfill({contentType:'text/html',
           body:load('surface.html')});

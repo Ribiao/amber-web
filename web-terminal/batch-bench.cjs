@@ -176,9 +176,9 @@ async function check(browser,url,build){
       });
       await new Promise(requestAnimationFrame);
       const start=time();
-      f.receive=(b,fast)=>{
+      f.receive=(b,...hints)=>{
         bytes.set(b,pos);pos+=b.length;
-        const at=time();receive(b,fast);costs.push(time()-at);
+        const at=time();receive(b,...hints);costs.push(time()-at);
       };
       term.renderer.render=function(...args){
         const result=render.apply(this,args);

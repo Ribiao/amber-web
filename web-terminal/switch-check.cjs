@@ -18,8 +18,11 @@ assert.ok(Number.isInteger(port) && port > 1024 && port <= 65535 && ![1469, 7823
     });
     const resources = new Set();
     let bytes = 0;
+    const engines=[];
     cdp.on('Network.responseReceived', e => {
-      if (['Script','Image','Document','Stylesheet'].includes(e.type)||new URL(e.response.url).pathname==='/zstd.wasm') resources.add(e.requestId);
+      const url=new URL(e.response.url);
+      if(url.pathname==='/ghostty-vt.wasm')engines.push(url.searchParams.get('v'));
+      if (['Script','Image','Document','Stylesheet'].includes(e.type)||url.pathname.endsWith('.wasm')) resources.add(e.requestId);
     });
     cdp.on('Network.loadingFinished', e => {
       if (resources.delete(e.requestId)) bytes += e.encodedDataLength;
@@ -56,6 +59,9 @@ assert.ok(Number.isInteger(port) && port > 1024 && port <= 65535 && ![1469, 7823
     const sorted=[...times].sort((a,b)=>a-b);
     console.log({firstBytes,repeatBytes:bytes-firstBytes,times,medianMs:(sorted[3]+sorted[4])/2,cold,connects});
     assert.ok(firstBytes>0);
-    if (!baseline){assert.equal(bytes,firstBytes);assert.equal(connects,8)}
+    if (!baseline){
+      assert.equal(bytes,firstBytes);assert.equal(connects,8);
+      assert.equal(engines.length,1);assert.ok(engines[0],'must use the versioned VT module');
+    }
   } finally {await browser.close()}
 })();

@@ -87,11 +87,11 @@ func TestStaticRelease(t *testing.T) {
 			t.Fatal("missing version", page)
 		}
 	}
-	for _, url := range []string{"/ghostty-web.js", "/surface", "/screen.js", "/app.css", "/terminal-stream.js", "/terminal-batch.js", "/zstd.wasm"} {
+	for _, url := range []string{"/ghostty-web.js", "/surface", "/screen.js", "/app.css", "/terminal-stream.js", "/terminal-batch.js", "/zstd.wasm", "/ghostty-vt.wasm"} {
 		url += "?" + key
 		plain := get("GET", url, "gzip;q=0, br")
-		if strings.HasPrefix(url, "/zstd.wasm?") && plain.Header().Get("Content-Type") != "application/wasm" {
-			t.Fatal("invalid zstd MIME")
+		if strings.Contains(url, ".wasm?") && plain.Header().Get("Content-Type") != "application/wasm" {
+			t.Fatal("invalid WASM MIME", url)
 		}
 		packed := get("GET", url, "br, GZip;q=0.5")
 		head := get("HEAD", url, "gzip")

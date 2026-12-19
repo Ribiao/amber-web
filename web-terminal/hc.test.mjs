@@ -5,15 +5,16 @@ import vm from 'node:vm';
 
 const asset = name => readFileSync(new URL('../tunnel/internal/desktop/ui/' + name, import.meta.url), 'utf8');
 const script = asset('screen.js');
+const wasm = readFileSync(new URL('../tunnel/internal/desktop/ui/ghostty-vt.wasm', import.meta.url));
+const fetchLocalVT = async url => {
+    assert.equal(url, 'https://hc.amber.invalid/ghostty-vt.wasm');
+    return new Response(wasm, {headers:{'Content-Type':'application/wasm'}});
+};
 
 test('packaged Ghostty WASM loads offline and preserves split UTF-8, ANSI, and alternate screen state', async () => {
     const context = {
         self: { location: 'https://hc.amber.invalid/index.html' }, URL, Uint8Array,
-        TextDecoder, TextEncoder, WebAssembly,
-        fetch: url => {
-            assert.ok(url.startsWith('data:application/wasm;base64,'));
-            return fetch(url);
-        }
+        TextDecoder, TextEncoder, WebAssembly, fetch: fetchLocalVT
     };
     vm.runInNewContext(asset('ghostty-web.js'), context);
     const ghostty = context.GhosttyWeb;
@@ -39,11 +40,31 @@ test('packaged Ghostty WASM loads offline and preserves split UTF-8, ANSI, and a
 // WASM key names and modifier bits, rather than duplicating the key table.
 const encoderContext = {
     self:{location:'https://hc.amber.invalid/index.html'}, URL, Uint8Array,
-    TextDecoder, TextEncoder, WebAssembly, fetch
+    TextDecoder, TextEncoder, WebAssembly, fetch: fetchLocalVT
 };
 vm.runInNewContext(asset('ghostty-web.js'), encoderContext);
 const ghostty = encoderContext.GhosttyWeb;
 await ghostty.init();
+
+test('one compiled Ghostty program creates independent terminal memory and state', async () => {
+    const program = await WebAssembly.compile(wasm);
+    assert.deepEqual(WebAssembly.Module.imports(program),[{module:'env',name:'log',kind:'function'}]);
+    for (const key of ['name','.debug_str','.debug_info','.debug_line'])
+        assert.equal(WebAssembly.Module.customSections(program,key).length,0);
+    const make = async () => new ghostty.Ghostty(await WebAssembly.instantiate(program,{env:{log(){}}}));
+    const left = await make(), right = await make();
+    assert.notEqual(left.memory.buffer,right.memory.buffer);
+    const a = left.createTerminal(40,10), b = right.createTerminal(32,8);
+    try {
+        a.write('first\x1b[?1049h');
+        b.write('second');
+        assert.ok(a.isAlternateScreen());
+        assert.ok(!b.isAlternateScreen());
+        assert.equal(b.getLine(0)[0].codepoint, 's'.charCodeAt(0));
+        a.write('\x1b[?1049l');
+        assert.equal(a.getLine(0)[0].codepoint, 'f'.charCodeAt(0));
+    } finally { a.free(); b.free(); }
+});
 
 async function boot(init = async () => {}, scale = 1, hash = "", animated = false) {
     const msgs = [], elements = {}, handlers = {};
@@ -1193,6 +1214,22 @@ test('only returned foreground output can paint early, credit still belongs to t
     await new Promise(r=>setTimeout(r,10));
     assert.equal(t.passes,before+2);
     assert.equal(frames.size,0);
+    handlers.pagehide();
+});
+
+test('a cheap reply to another key can cancel the fragment timer without a second paint',async()=>{
+    const {window,terminal:t,step,frames,handlers}=await boot(undefined,2,'',true);
+    step(0);
+    const before=t.passes;
+    window.receive('YQ==',true,true);
+    window.receive('Yg==',true,false);
+    assert.equal(t.passes,before+1);
+    window.receive('Yw==',true,true);
+    assert.equal(t.passes,before+2);
+    assert.equal(frames.size,0);
+    step(16);
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(t.passes,before+2);
     handlers.pagehide();
 });
 

@@ -49,7 +49,13 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if valid {
 		host = r.Host
 	}
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' data: ws://"+host+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
+	connect := "'self' data: ws://" + host
+	if r.URL.Path == "/surface" {
+		// A page opened before the upgrade has no compiled module to pass
+		// to its new frame. Only allow the fallback engine fetch here.
+		connect = "http://" + host + "/ghostty-vt.wasm"
+	}
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src "+connect+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
 	if !valid {
 		http.Error(w, "invalid host", 403)
 		return
