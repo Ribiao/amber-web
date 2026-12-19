@@ -17,3 +17,11 @@ addresses = ["localhost", "netbird"]
 [files]
 # 可选，提供只读安装包目录。未设置时沿用已有的 dist.path。
 # releases = "~/Projects/Amber/dist"
+
+# 可选的独立 HTTPS 代理入口。仅公网部署请把上方 listen.addresses 设为 []。
+# 只把此端口交给本机 HTTPS 反向代理，保留 Host 并设置 X-Forwarded-Proto=https。
+[external]
+enabled = false
+port = 1470
+origin = "https://amber.example.com"
+session_hours = 4

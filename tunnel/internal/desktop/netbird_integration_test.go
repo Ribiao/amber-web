@@ -36,6 +36,9 @@ func TestMeshIntegration(t *testing.T) {
 	if res.Header.Get("Amber-Resume") != "1" {
 		t.Fatal("resume checks not advertised")
 	}
+	if res.Header.Get("Amber-Resources") != "1" {
+		t.Fatal("missing host metrics capability")
+	}
 	var tabs []tab
 	if err = json.NewDecoder(res.Body).Decode(&tabs); err != nil || len(tabs) != 1 || tabs[0].Address != "t7" {
 		t.Fatal(res.Status, err)
@@ -57,6 +60,13 @@ func TestMeshIntegration(t *testing.T) {
 	var reply string
 	if err = wsjson.Read(ctx, ws, &reply); err != nil || reply != "alive" {
 		t.Fatal(reply, err)
+	}
+	if err = wsjson.Write(ctx, ws, map[string]string{"op": "resources"}); err != nil {
+		t.Fatal(err)
+	}
+	var sample struct{ Resources *resources }
+	if err = wsjson.Read(ctx, ws, &sample); err != nil || sample.Resources == nil || sample.Resources.Disk == nil {
+		t.Fatal(sample, err)
 	}
 	if err = wsjson.Write(ctx, ws, map[string]string{"op": "input"}); err != nil {
 		t.Fatal(err)

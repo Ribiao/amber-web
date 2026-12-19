@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
 
 const asset = name => readFileSync(new URL('../tunnel/internal/desktop/ui/' + name, import.meta.url), 'utf8');
 const script = asset('screen.js');
 const wasm = readFileSync(new URL('../tunnel/internal/desktop/ui/ghostty-vt.wasm', import.meta.url));
+test('recycled screen pages clear links and combining characters during sustained redraws', () => {
+    const check = fileURLToPath(new URL('./ghostty/page-reuse.cjs', import.meta.url));
+    execFileSync(process.execPath, [check], {timeout:10000, killSignal:'SIGKILL'});
+});
 const fetchLocalVT = async url => {
     assert.equal(url, 'https://hc.amber.invalid/ghostty-vt.wasm');
     return new Response(wasm, {headers:{'Content-Type':'application/wasm'}});
@@ -362,6 +368,36 @@ test('rapid hardware input, composition commit and backspace stay ordered', asyn
 function touch(y, timeStamp=0) {
     return {touches:[{clientY:y,clientX:40}], timeStamp, preventDefault(){}, stopPropagation(){this.stopped=true;}};
 }
+
+test('holds still select after interrupting a fling or dismissing modifiers, without sending a tap', async () => {
+    const {window, terminal:t, elements:e, handlers:h, msgs} = await boot();
+    window.enableInput();
+    const rows=[];
+    window.amberTerminal.copyAt=(_,row)=>{rows.push(row)};
+    window.amberTerminal.tap=()=>assert.fail('hold triggered keyboard or paste');
+    t.renderer.getCanvas=()=>({getBoundingClientRect:()=>({left:10,top:8,width:280,height:450})});
+    const end=ms=>h.touchend({...touch(100,ms),changedTouches:touch(100).touches});
+    h.touchstart(touch(50));
+    h.touchmove(touch(100,25));
+    end(40);
+    h.touchstart(touch(100));
+    end(600);
+    assert.deepEqual(rows,[6]);
+    e.ctrl.onclick();
+    h.touchstart(touch(100));
+    h.touchmove(touch(110,30));
+    end(600);
+    assert.deepEqual(rows,[6,6]);
+    h.touchstart(touch(100));
+    h.touchmove(touch(126,35));
+    end(600);
+    h.touchstart(touch(100));
+    h.touchcancel();
+    end(600);
+    assert.deepEqual(rows,[6,6]);
+    assert.deepEqual(msgs.map(m=>m.op),['keyPanel','keyPanel']);
+    h.pagehide();
+});
 
 test('slow drag accumulates pixels, fling stops at latest, no keystrokes', async () => {
     const {window, terminal, handlers, msgs, elements, step} = await boot();

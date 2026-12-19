@@ -36,16 +36,20 @@ const marker = 'exe.entry = .disabled;';
 if (code.split(marker).length !== 2) throw Error('Unexpected Ghostty WASM target');
 fs.writeFileSync(file, code.replace(marker, marker + '\n    exe.root_module.strip = true;'));
 JS
-    zig build lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseFast
+    # Ghostty relies on zeroed screen pages. WASM reuses linear memory
+    # without mmap's zero-fill guarantee. ReleaseSafe enables the upstream
+    # PageList initialization on creation and capacity changes.
+    zig build lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseSafe
 )
 ui=../../tunnel/internal/desktop/ui
 node - "$ui" "$work/ghostty/zig-out/bin/ghostty-vt.wasm" <<'JS'
 const fs = require('node:fs'), crypto = require('node:crypto');
+const {execFileSync} = require('node:child_process');
 const file = process.argv[2] + '/ghostty-vt.wasm';
 const source = fs.readFileSync(process.argv[2] + '/ghostty-web.js');
 if (crypto.createHash('sha256').update(source).digest('hex')
-    !== '2b255bf8dfdde12df2ff9748eb545d08f20d4e5f5a31f2adda53128f0e4555d0')
-    throw Error('Expected the pinned ghostty-web 0.4.0 UMD wrapper');
+    !== '340773aebdd00941c53fc22cd6ba4287cb5de794f6f41714b559d405f38a653f')
+    throw Error('Expected the pinned ghostty-web 0.4.0 UMD wrapper with Amber key lifetime fix');
 const wasm = fs.readFileSync(process.argv[3]);
 const vt = new WebAssembly.Module(wasm);
 const names = mod => WebAssembly.Module.exports(mod).map(e => e.name + ':' + e.kind);
@@ -57,6 +61,7 @@ if (inputs.length !== 1 || inputs[0].module !== 'env' || inputs[0].name !== 'log
     throw Error('Unexpected terminal imports');
 for (const section of ['.debug_info', '.debug_line', '.debug_str', 'name'])
     if (WebAssembly.Module.customSections(vt, section).length) throw Error('Unstripped terminal WASM');
+execFileSync(process.execPath, ['page-reuse.cjs', process.argv[3]], {timeout:10000,killSignal:'SIGKILL'});
 fs.writeFileSync(file, wasm);
 JS
 shasum -a 256 "$ui/ghostty-vt.wasm"

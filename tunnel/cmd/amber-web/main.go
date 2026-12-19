@@ -2,6 +2,7 @@
 package main
 
 import (
+	"amber/internal/access"
 	"amber/internal/desktop"
 	"amber/internal/localcore"
 	"amber/internal/meshnet"
@@ -33,6 +34,9 @@ func main() {
 }
 
 func run(args []string) error {
+	if len(args) > 0 && args[0] == "auth" {
+		return control(args[1:])
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -89,22 +93,26 @@ type endpointStatus struct {
 	Error string `json:"error,omitempty"`
 }
 type report struct {
-	Path    string          `json:"config"`
-	Port    int             `json:"port"`
-	HC      string          `json:"hc"`
-	Session string          `json:"session,omitempty"`
-	Local   *endpointStatus `json:"local,omitempty"`
-	Remote  *endpointStatus `json:"netbird,omitempty"`
+	Path     string          `json:"config"`
+	Port     int             `json:"port"`
+	HC       string          `json:"hc"`
+	Session  string          `json:"session,omitempty"`
+	Local    *endpointStatus `json:"local,omitempty"`
+	External *endpointStatus `json:"external,omitempty"`
+	Remote   *endpointStatus `json:"netbird,omitempty"`
 }
 
 func (r report) complete() bool {
-	return (r.Local == nil || r.Local.Ready) && (r.Remote == nil || r.Remote.Ready)
+	return (r.External == nil || r.External.Ready) && (r.Local == nil || r.Local.Ready) && (r.Remote == nil || r.Remote.Ready)
 }
 func status(ip string, port int) *endpointStatus {
 	return &endpointStatus{URL: "http://" + net.JoinHostPort(ip, strconv.Itoa(port)) + "/", Ready: desktop.Ready(ip, port)}
 }
 func (o options) inspect() (report, error) {
 	r := report{Path: o.path, Port: o.Listen.Port, HC: o.HC.Executable, Session: o.HC.Session}
+	if o.External.Enabled {
+		r.External = &endpointStatus{URL: o.External.Origin + "/", Ready: desktop.Ready("127.0.0.1", o.External.Port)}
+	}
 	if o.local {
 		r.Local = status("127.0.0.1", r.Port)
 	}
@@ -112,7 +120,7 @@ func (o options) inspect() (report, error) {
 		network, err := meshnet.Discover()
 		if err != nil {
 			r.Remote = &endpointStatus{Error: err.Error()}
-			if !o.local {
+			if !o.local && !o.External.Enabled {
 				return r, err
 			}
 		} else {
@@ -135,15 +143,28 @@ func (o options) checkIP(ip string) error {
 	return nil
 }
 func (o options) listener() desktop.Listener {
-	return desktop.Listener{HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases, Updates: o.updates, Panes: o.panes}
+	return desktop.Listener{Auth: o.auth, HC: o.HC.Executable, Session: o.HC.Session, Port: o.Listen.Port, Releases: o.Files.Releases, Updates: o.updates, Panes: o.panes}
 }
 
 func serve(parent context.Context, o options) error {
 	o.panes = desktop.NewPaneGroups(o.HC.Session, o.Listen.Port)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	results := make(chan error, 2)
+	results := make(chan error, 3)
 	count := 0
+	if o.External.Enabled {
+		var err error
+		o.auth, err = access.Open(o.path, o.External.Origin, o.External.Hours)
+		if err != nil {
+			return err
+		}
+		external, err := o.listener().External(ctx, o.External.Port)
+		if err != nil {
+			return fmt.Errorf("公网入口 %w", err)
+		}
+		count++
+		go func() { results <- external() }()
+	}
 	if o.local {
 		local, err := o.listener().Local(ctx)
 		if err != nil {

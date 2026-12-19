@@ -18,6 +18,11 @@ async function terminal(browser,base,errors,touch,verify){
   await page.goto(base);
   await page.locator('.recent').first().click();
   await page.waitForFunction(()=>active?.active());
+  const worker=page.workers().find(w=>new URL(w.url()).pathname==='/vt-worker.js');
+  assert.ok(worker,'the actual isolated VT is required');
+  assert.equal(await worker.evaluate(async()=>{
+    try { await fetch('/version.json');return true; } catch { return false; }
+  }),false,'worker CSP blocks even same-origin API access');
   const frame=page.frameLocator('#stage iframe'),canvas=frame.locator('#term canvas');
   const box=await canvas.boundingBox();
   const [cols,rows]=await page.evaluate(()=>get('dims').textContent.split(' × ').map(Number));
@@ -27,7 +32,7 @@ async function terminal(browser,base,errors,touch,verify){
     bubbles:true,cancelable:true,deltaMode:1,deltaY,clientX:25,clientY:25})),lines);
   const output=async(...parts)=>page.evaluate(async parts=>{
     const f=active.frame.contentWindow;
-    for(const part of parts)f.receive(new TextEncoder().encode(part));
+    for(const part of parts)await f.receive(new TextEncoder().encode(part));
     await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
   },parts);
   const downloads=[],url=new URL('/download?name=',base).href;
@@ -196,9 +201,151 @@ async function pointers({page,frame,canvas,box,rows,point,click,wheel,output,dow
   assert.equal((await pixels(12)).blue,0);
 }
 
+async function touchCopy({page,cols,rows,point,wheel,output,at,frame}){
+  const cdp=await page.context().newCDPSession(page);
+  const finger=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y}]:[]});
+  const sheet=page.locator('.terminalCopy[open]');
+  const marks=sheet.locator('.copyMarks>div');
+  async function drag(from,to){
+    await finger('touchStart',...from);
+    await finger('touchMove',...to);
+    await page.waitForTimeout(65);
+    await finger('touchEnd');
+  }
+  const copy=async()=>{
+    await sheet.getByRole('button',{name:'复制选区'}).tap();
+    return page.evaluate(()=>window.copiedTerminal);
+  };
+  const hold=async row=>{
+    await finger('touchStart',...point(3,row));
+    try{await sheet.waitFor({timeout:1900})}finally{await finger('touchEnd')}
+  };
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+    writeText:async text=>{window.copiedTerminal=text}
+  }}));
+  const long='run-example '+('参数'.repeat(cols))+' end';
+  await output('\x1b[2J'+at(1,1)+'  中文 😀'+at(1,2)+'<b>text</b>'+at(1,3)+long);
+  await page.locator('#copyTerminal').tap();
+  assert.ok((await copy()).includes('中文 😀\n<b>text</b>'));
+  await page.evaluate(()=>delete window.copiedTerminal);
+  await hold(1);
+  assert.equal(await marks.count(),1);
+  assert.equal(await sheet.locator('b').count(),0);
+  assert.equal(await page.evaluate(()=>window.copiedTerminal),undefined);
+  await output(at(1,1)+'changed');
+  await sheet.getByRole('button',{name:'复制选区'}).tap();
+  assert.equal(await page.evaluate(()=>window.copiedTerminal),'中文 😀');
+  await hold(4);
+  assert.equal(await copy(),long);
+  await finger('touchStart',...point(4,2));
+  await sheet.waitFor({timeout:1900});
+  await finger('touchMove',...point(7,2));
+  await page.waitForTimeout(90);
+  await finger('touchEnd');
+  assert.equal(await copy(),'text');
+  await hold(2);
+  await sheet.getByRole('button',{name:'全选'}).tap();
+  assert.ok((await copy()).includes('<b>text</b>\n'+long));
+  await hold(4);
+  await drag(point(4,2),point(7,2));
+  assert.equal(await copy(),'text');
+  await hold(2);
+  const handle=await sheet.locator('.copyHandle.end').boundingBox();
+  const top=[handle.x+20,handle.y+20];
+  await drag(top,[top[0]-(point(11,2)[0]-point(7,2)[0]),top[1]]);
+  assert.equal(await copy(),'<b>text');
+  await output(at(1,rows)+'\r\n'.repeat(3));
+  await wheel(-3);
+  await frame.locator('#latest').waitFor();
+  await hold(2);
+  assert.equal(await copy(),'<b>text</b>');
+  await hold(2);
+  await sheet.getByRole('button',{name:'取消'}).tap();
+  await finger('touchStart',...point(3,2));
+  await finger('touchMove',...point(3,4));
+  await page.waitForTimeout(530);
+  await finger('touchEnd');
+  assert.equal(await sheet.count(),0);
+  assert.equal(await page.evaluate(()=>window.copiedTerminal),'<b>text</b>');
+  await cdp.detach();
+}
+
+async function scrollSelection({page,point,canvas,rows,cols,at,wheel,inputs,output}){
+  const select=async(y,release=true)=>{
+    await page.mouse.move(...point(3,y));
+    await page.mouse.down();
+    await page.mouse.move(...point(10,y),{steps:4});
+    if(release)await page.mouse.up();
+    await page.waitForTimeout(60);
+  };
+  const copy=()=>canvas.evaluate(el=>{
+    const w=el.ownerDocument.defaultView;
+    const data=new w.DataTransfer();
+    w.document.dispatchEvent(new w.ClipboardEvent('copy',{clipboardData:data,cancelable:true}));
+    return data.getData('text/plain');
+  });
+  const color=y=>canvas.evaluate((el,[y,rows,cols])=>Array.from(el.getContext('2d').getImageData(
+    Math.floor(4.05*el.width/cols),Math.floor((y-.93)*el.height/rows),1,1).data),[y,rows,cols]);
+  const line=(y,n)=>at(1,y)+'  row-'+String(n).padStart(4,'0');
+  const rowsAt=y=>'\x1b[2J'+line(y-3,6)+line(y,9)+line(y+3,12);
+  await output(at(1,rows)+'\r\n'.repeat(15)+rowsAt(9));
+  const background=await color(9);
+  await select(9);
+  const highlight=await color(9);
+  assert.notDeepEqual(highlight,background);
+  const check=async(y,previous)=>{
+    assert.equal(await copy(),'row-0009');
+    assert.deepEqual(await color(y),highlight);
+    assert.deepEqual(await color(previous),background);
+  };
+  await wheel(-3);await output();await check(12,9);
+  await wheel(3);await output();await check(9,12);
+  await select(9,false);await wheel(-3);await output();await page.mouse.up();
+  assert.equal(await copy(),'6\n\n\n  r','wheel drag extends to the stationary pointer');
+  await wheel(3);await output();
+  // A remote TUI decides its own scroll distance. A single wheel step
+  // can move several lines, no lines, or a completely different page.
+  await output('\x1b[?1049h\x1b[?1000h\x1b[?1006h'+rowsAt(9));
+  await select(9);
+  const report=async n=>{
+    await wheel(n);
+    await page.waitForTimeout(50);
+    assert.equal(inputs.length,1);
+    assert.match(inputs.shift().toString(),/^\x1b\[<6[45];\d+;\d+M$/);
+  };
+  await report(-1);await check(9,12);
+  await output('\x1b[?2026h\x1b[2J'+line(9,6));
+  assert.equal(await copy(),'row-0009','copy before synchronized redraw commits');
+  await output(line(12,9)+line(15,12)+'\x1b[?2026l');
+  await check(12,9);
+  await report(1);await output(rowsAt(9));await check(9,12);
+  await report(-1);await output('\x1b[2J'+line(6,9)+line(12,9));
+  assert.equal(await copy(),'','ambiguous matches');
+  assert.deepEqual(await color(9),background);
+  // Reverse-direction selection spanning two rows with wide characters.
+  const pair=y=>'\x1b[2J'+at(1,y)+'  你好世界'+at(1,y+1)+'  next row';
+  await output(pair(9));
+  await page.mouse.move(...point(10,10));await page.mouse.down();
+  await page.mouse.move(...point(3,9),{steps:4});await page.mouse.up();
+  const original='你好世界\n  next row';
+  assert.equal(await copy(),original);
+  await report(1);await output(pair(5));
+  assert.equal(await copy(),original);
+  assert.deepEqual(await color(5),highlight);
+  assert.deepEqual(await color(9),background);
+  await report(1);await output('\x1b[2J'+line(5,42));
+  assert.equal(await copy(),'','selected lines left the alternate buffer');
+  assert.deepEqual(await color(5),background);
+  await output(rowsAt(9));await select(9,false);await report(-1);
+  await output(rowsAt(12));await page.mouse.up();
+  assert.equal(await copy(),'6\n\n\n  r','remote drag tracks the fixed end only');
+}
+
 module.exports=async function checkLinks(browser,base,errors,touch){
   // Separate browser contexts also avoid the browser's burst download limit.
   await terminal(browser,base,errors,touch,links);
   await terminal(browser,base,errors,touch,pointers);
+  if(touch)await terminal(browser,base,errors,touch,touchCopy);
+  else await terminal(browser,base,errors,false,scrollSelection);
   console.log('PASS',touch?'phone':'desktop','OSC 8, plain and Markdown links, downloads, SGR mouse, hover pixels and history');
 };

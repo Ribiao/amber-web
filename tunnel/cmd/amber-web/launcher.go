@@ -44,6 +44,9 @@ func openApp(o options, exe string, args []string) error {
 				ip := strings.Split(strings.TrimPrefix(r.Remote.URL, "http://"), ":")[0]
 				ok = ok && status(ip, o.Listen.Port).Ready
 			}
+			if r.External != nil {
+				ok = ok && status("127.0.0.1", o.External.Port).Ready
+			}
 			if ok {
 				break
 			}
@@ -56,6 +59,12 @@ func openApp(o options, exe string, args []string) error {
 	}
 	if r.Local != nil && !r.Local.Ready {
 		return errors.New("本机入口未就绪，修改配置后请重启服务")
+	}
+	if r.External != nil && r.Local == nil && (r.Remote == nil || !r.Remote.Ready) {
+		if !r.External.Ready {
+			return errors.New("公网入口未就绪")
+		}
+		return exec.Command("/usr/bin/open", r.External.URL).Run()
 	}
 	if r.Remote == nil {
 		return exec.Command("/usr/bin/open", r.Local.URL).Run()

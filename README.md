@@ -4,13 +4,15 @@
 
 在浏览器里连接自己的电脑。Amber Web 提供终端、工作区和文件管理，终端程序由 [Herdr Core（hc）](https://github.com/herdrdev/herdr-core) 独立运行。关闭网页或升级 Amber Web 后，可以重新接入同一个 HC 会话。
 
+电脑端底栏显示 Amber Web 所在主机的 CPU、内存和系统盘使用率。将鼠标停在内存或磁盘上可查看已用和总容量。页面可见时约每 5 秒更新，CPU 首次读数需要两次采样。窗口变窄时先隐藏用量条，空间不足时整组收起。手机和后台页面不请求这些数据。
+
 [下载安装包](https://github.com/Weakcat/amber-web/releases/latest) · [部署与回退](deploy/README.md) · [操作手册](design/web/README.md) · [构建参数](deploy/README.md#ci-构建版本) · [前端开发和测试](web-terminal/README.md)
 
-> **只在可信的个人网络使用。** Amber Web 不提供独立登录。获准连接的设备可以使用运行账号的终端，并读写该账号可访问的文件。请先检查 NetBird 的设备和端口策略。不要将此服务转发到公网。只需要本机访问时，将 `listen.addresses` 设为 `["localhost"]`。
+> **默认入口免登录。** 本机和 NetBird 入口只适用于可信设备，请勿转发到公网。1.0.0 起可选用[独立的 HTTPS 扫码入口](deploy/README.md#独立扫码入口)，需要支持配对的 Amber Android。每台获准设备都能操作运行账号的终端和文件。推荐使用普通系统账号。
 
 ## 快速开始
 
-在目标电脑安装 HC，运行 `hc --version` 确认可用。需要从另一台设备访问时，在两端登录 NetBird。发布包不包含 HC、NetBird、登录凭据或个人设置。请用同一版本的 `SHA256SUMS` 核对下载文件。
+在目标电脑安装 HC，运行 `hc --version` 确认可用。通过 NetBird 访问时，在两端登录 NetBird。发布包不包含 HC、NetBird、登录凭据或个人设置。请用同一版本的 `SHA256SUMS` 核对下载文件。
 
 | 平台 | 发布包 | 启动方式 |
 | --- | --- | --- |

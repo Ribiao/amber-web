@@ -2,10 +2,19 @@
 
 生产源码只在 `tunnel/internal/desktop/ui/`。工作区由 `index.html` 与 `app.js` 管理，每个终端使用 `surface.html`、`surface.js`、`screen.js` 和 Kitty 图层。Go 将整套资源内嵌到同一份可执行文件。发布前核对 [构建与验证](../design/web/README.md)。无需运行 Android、Gradle 或 7822 Agent。
 
+## 终端解析与故障隔离
+
+每个终端视图有独立的 Web Worker。工作区负责连接和流控，按需编译一次 WASM。每个 Worker 单独实例化 Ghostty，独占解析器、屏幕和历史。前台实例只用于按键编码。`ui/vt-client.js` 顺序提交尺寸、输出和历史请求，`ui/vt-worker.js` 返回可转移的二进制网格、光标、模式、换行、组合字符和链接。每格 16 字节，升级引擎时要核对字段偏移并运行像素对比。
+
+- 画布、输入法、手势、选区与 Kitty 图层继续使用前台网格。绘制前合并所有已完成批次的脏行。历史不超过 8192 个单元格时随当前画面返回，更多历史按滚动位置加载。
+- 解析线程只导入同源引擎脚本。服务端在 Worker 的响应中禁止网络连接和嵌套 Worker。解析内容仅在内存中处理，故障提示不包含原文。退出工作区页面或淘汰视图时终止 Worker。暂存的后台标签仍会保留内存中的画面。
+- 前台初始化限时 12 秒，每项解析请求限时 5 秒。页面隐藏时暂停计时。错误或超时后销毁故障视图，用户可重试。不会重放输入或终止 HC 进程。Worker 是响应性隔离机制，同源页面之间仍共享信任边界。
+
 ## 设置、工作区与文件模块
 
 | 要调整的行为 | 实现位置 |
 | --- | --- |
+| 主机资源栏 | `ui/app.js` 在服务端声明支持后通过现有 `/events` 请求整机读数。平台采样见 `internal/desktop/resources*.go`。Linux 读取 /proc，原生 macOS 包通过 cgo 使用 Mach 接口，禁用 cgo 的 macOS 构建仅显示磁盘数据。|
 | 关于与构建信息 | `ui/settings.js` 按需读取同源的 `/version.json`。`tunnel/internal/desktop/version.go` 提供可公开的字段，和部署状态分开 |
 | 服务端更新 | `ui/updates.js` 通过同源 `POST /updates` 检查进度、确认安装、切换自动升级。两个监听入口共享 `tunnel/internal/update` 中同一份状态 |
 | 设置面板、搜索、主题和保存 | `ui/settings.js`、`ui/settings.css`、`ui/index.html`。与终端共用的主题变量在 `ui/app.css` |
@@ -37,7 +46,9 @@ HC 回放可能不保留链接目标和软换行标记。独占一行且填满�
 
 常规构建直接使用 `ui/ghostty-web.js` 和 `ui/ghostty-vt.wasm`。首次打开终端时，工作区并行加载渲染页面和带资源版本的 WASM，优先使用流式编译。各标签共享编译后的模块，单独创建实例、内存、历史区和键盘编码器。请求失败会清空加载状态，点击重试即可重新加载。升级前已打开的旧页面仍可通过渲染页加载同源模块。
 
-更新只读查询接口时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，用 `ReleaseFast` 编译并去除调试信息，核对 JS 包装器、导入和导出后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
+更新终端引擎时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，用 `ReleaseSafe` 编译并去除调试信息，核对 JS 包装器、导入、导出和重绘测试后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
+
+WASM 分配器可复用旧内存。`ReleaseSafe` 启用 Ghostty 在创建和扩容时清空屏幕页的逻辑。`ghostty/page-reuse.cjs` 反复滚入带链接和组合字符的内容，再检查整屏普通文字，独立进程超时会阻止构建和测试继续。更新 JS 包装器时核对 `KeyEncoder.encode` 的内存生命周期。当前版本保留 UTF-8 缓冲区直到按键编码完成，释放后不得再读取。运行 `node --test web-terminal/*.test.mjs` 覆盖软键盘与硬件快捷键。
 
 在 `tunnel` 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证链接命中、跨行确认、拖动和长按、文件字节以及鼠标事件互斥。
 
@@ -61,11 +72,11 @@ Amber 的 `POST /api` 列表请求可以带 `includePanes: true`，返回 `{tabs
 
 `ui/terminal-batch.js` 为每个接入的终端建立独立队列。它接收原始字节或尚未解压的块，按顺序将结果交给同一套 Ghostty 渲染器。
 
-- 根据解码和同步写入耗时估算每字节成本。常规批次目标 8–128 KiB，剩余数据和短回显可更小。初始解析预算为刷新周期的 40%，上限 7 毫秒、256 KiB。持续按时完成时可提高到 60%，上限 10 毫秒、512 KiB。绘制较慢或帧回调迟到时缩减预算，滚动和触控期间降到 18%。空闲时不轮询。
+- 根据前台解码和提交耗时估算每字节成本。每个视图最多提交 4 批待处理数据，Worker 串行处理，完成后继续取下一批。常规批次目标 8–128 KiB，剩余数据和短回显可更小。初始解析预算为刷新周期的 40%，上限 7 毫秒、256 KiB。持续按时完成时可提高到 60%，上限 10 毫秒、512 KiB。绘制较慢或帧回调迟到时缩减预算，滚动和触控期间降到 18%。空闲时不轮询。
 - 窗口内有余量时，收满一批就可以处理。首段输出和小回显不用等满。解析耗时上升时快速减小批次，恢复后逐步增大。绘制前还有小段数据时尽量在同一帧内完成。
 - 每次短输入只在收到真实的少量输出时优先绘制。上次绘制不超过 1 毫秒时，后续按键的首段回复可以立即显示。拆开的字节、较慢的绘制和大段日志仍合并处理，没有回显时不显示输入。
 - 密集同步更新只在批次尾部最多 8 KiB 内寻找现成的分界。终端模式始终由 Ghostty 判断。拆分后留下的字节必须在覆盖解码器内存或复用临时缓冲区前消费。关闭、断线和解压失败清空队列，暂存标签只暂停处理。
-- 在 Ghostty 的实际写入回调后才累计 HC 确认量。累计 64 KiB 立即发出，小批仍合并 4 毫秒。没有预支确认、修改窗口或重放输入。
+- 在 Worker 完成整批解析后才累计 HC 确认量。累计 64 KiB 立即发出，小批仍合并 4 毫秒。没有预支确认、修改窗口或重放输入。
 
 ## 测试
 
@@ -92,12 +103,12 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - `node web-terminal/panes-check.cjs` 用真实渲染器和模拟会话验证分屏、拖拽、焦点与输入法、最大化、后台暂停、单个连接恢复、手机选择和宽度切换。
 - macOS 可用 `AMBER_ROUNDS=5 node web-terminal/panes-bench.cjs "/path/to/Amber Web.app/Contents/MacOS/AmberWeb"`，需要本机的 hc、Python 3 和 Playwright。使用临时 HOME、独立 HC 会话和四个伪终端，在相同程序中交替测试全速与分级调度。核对每路输出字节及画布像素，再记录绘制次数、解析和绘制总耗时，以及三路输出下的按键回显。此测试使用本机回环网络，计时截止于画布绘制。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
-- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比增量绘制和逐字完整重绘。
+- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比 Worker 增量绘制和同步引擎逐字完整重绘。
 - `node web-terminal/batch-bench.cjs --scroll --plain "旧版.app" "dist/web/Amber Web.app"` 在相同历史输出上派发 120 次滚轮事件，检查每次滚动位置并分别统计事件处理、绘制及包含等待下一帧的总耗时。
 - 在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证文件和终端交互。
 - 在 tunnel 目录执行 `go test -count=1 -run '^TestOutput' ./internal/desktop` 检查协商、跨块历史、短更新、退避、流控及旧版兼容。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestOutputBrowser$' -v ./internal/desktop` 验证桌面、触屏、解码降级和恢复。在命令前增加 `AMBER_ZSTD_BENCH=1` 可改跑五轮交替开关对照，使用独立回显进程和限速代理，不接触实际终端。
-- `node web-terminal/recovery-check.cjs` 使用模拟连接和真实渲染器，验证桌面、触屏和低内存设备的视图保留上限、过期、后台暂停、网络恢复、无响应连接、通知订阅、浏览器前进后退和旧版服务兼容。
+- `node web-terminal/recovery-check.cjs` 使用模拟连接和真实渲染器，主动阻塞一个真实 Worker，验证其他终端仍可交互、故障视图可手动恢复、合成输出不会出现在请求或浏览器存储中。还验证桌面、触屏和低内存设备的视图保留上限、过期、后台暂停、网络恢复、无响应连接、通知订阅、浏览器前进后退和旧版服务兼容。
 - `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。先轮换四个标签，核对两轮重复访问没有重新接入，再强制淘汰并检查重新创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
 
 ## 旧版宿主兼容记录

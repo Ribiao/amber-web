@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source=readFileSync(new URL('../tunnel/internal/desktop/ui/terminal-batch.js',import.meta.url),'utf8');
 const K=1024;
-function harness(rate=.9){
+function harness(rate=.9,completion){
   let at=0,stamp=0,id=0,visible=true,errors=0,decoded=0;
   let foreground=true;
   const timers=new Map();
@@ -29,7 +29,7 @@ function harness(rate=.9){
       memory.set(part.data);
       return memory.subarray(0,part.length);
     },
-    receive(b,echo,reply){writes.push(Buffer.from(b));priority.push(echo);first.push(reply);at+=rate*b.length/(64*K)},
+    receive(b,echo,reply){writes.push(Buffer.from(b));priority.push(echo);first.push(reply);at+=rate*b.length/(64*K);return completion?.()},
     invalid(){errors++;queue.clear()}
   });
   return {queue,frames,writes,priority,first,timers,
@@ -368,4 +368,28 @@ test('a sustained secondary output stream keeps draining in byte order before it
   h.finish();
   assert.equal(h.errors,0);
   assert.deepEqual(Buffer.concat(h.writes),Buffer.concat(data));
+});
+
+test('slow worker bounds outstanding batches, resumes in order and drops stale completions',async()=>{
+  const pending=[];
+  const h=harness(.1,()=>new Promise(resolve=>pending.push(resolve)));
+  const blocks=Array.from({length:24},(_,i)=>Buffer.alloc(64*K,i));
+  for(const b of blocks)h.push(block(b));
+  h.finish();
+  assert.equal(pending.length,4);
+  assert.ok(h.decoded<blocks.length);
+  while(pending.length){
+    pending.shift()();
+    await Promise.resolve();
+    h.finish();
+    assert.ok(pending.length<=4);
+  }
+  assert.deepEqual(Buffer.concat(h.writes),Buffer.concat(blocks));
+  h.push(Buffer.from('old'));
+  h.finish();
+  h.queue.clear();
+  pending.shift()();
+  await Promise.resolve();
+  assert.equal(h.frames.size,0);
+  assert.equal(h.errors,0);
 });

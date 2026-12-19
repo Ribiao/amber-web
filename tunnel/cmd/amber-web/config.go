@@ -2,6 +2,7 @@ package main
 
 import (
 	"amber/hc"
+	"amber/internal/access"
 	"amber/internal/desktop"
 	"amber/internal/meshnet"
 	"amber/internal/update"
@@ -34,6 +35,12 @@ func defaultConfig(platform string) string {
 }
 
 type config struct {
+	External struct {
+		Enabled bool   `toml:"enabled"`
+		Port    int    `toml:"port"`
+		Origin  string `toml:"origin"`
+		Hours   int    `toml:"session_hours"`
+	} `toml:"external"`
 	Listen struct {
 		Addresses []string `toml:"addresses"`
 		Port      int      `toml:"port"`
@@ -49,6 +56,7 @@ type config struct {
 }
 
 type options struct {
+	auth *access.Manager
 	config
 	panes         *desktop.PaneGroups
 	updates       *update.Manager
@@ -87,6 +95,8 @@ func createConfig(path string) error {
 func decodeConfig(contents string) (config, error) {
 	var c config
 	c.Listen.Port = 1469
+	c.External.Port = 1470
+	c.External.Hours = 4
 	meta, err := toml.Decode(contents, &c)
 	if err != nil {
 		return c, err
@@ -160,7 +170,15 @@ func (o *options) validate() error {
 	if o.Listen.Port < 1 || o.Listen.Port > 65535 {
 		return errors.New("listen.port 必须在 1 到 65535 之间")
 	}
-	if len(o.Listen.Addresses) == 0 {
+	if o.External.Enabled {
+		if err := access.Validate(o.External.Origin, o.External.Hours); err != nil {
+			return err
+		}
+		if o.External.Port < 1 || o.External.Port > 65535 || o.External.Port == o.Listen.Port {
+			return errors.New("external.port 必须使用独立有效端口")
+		}
+	}
+	if len(o.Listen.Addresses) == 0 && !o.External.Enabled {
 		return errors.New("请在 listen.addresses 指定至少一个监听地址")
 	}
 	o.local, o.remote, o.pinned = false, false, ""
@@ -281,6 +299,9 @@ func parse(args []string, bundle bool) (options, flags, error) {
 		for i := range o.Listen.Addresses {
 			o.Listen.Addresses[i] = strings.TrimSpace(o.Listen.Addresses[i])
 		}
+	}
+	if f.local || f.remote {
+		o.External.Enabled = false
 	}
 	if f.local {
 		o.Listen.Addresses = []string{"localhost"}

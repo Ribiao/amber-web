@@ -237,3 +237,27 @@ func TestMeshWaitAndReplacement(t *testing.T) {
 		t.Fatal(err, launches, attempts, ctx.Err())
 	}
 }
+
+func TestExternalOnly(t *testing.T) {
+	cfg := `[listen]
+addresses=[]
+[external]
+enabled=true
+port=7317
+origin="https://amber.example.com"
+`
+	for _, s := range []string{strings.Replace(cfg, "https:", "http:", 1), strings.Replace(cfg, "7317", "1469", 1), strings.Replace(cfg, ".com", ".com/path", 1), cfg + "session_hours=25\n"} {
+		if _, _, e := parse([]string{"-config", testConfig(t, s), "-hc", fixtureExe(t)}, false); e == nil {
+			t.Fatal("invalid proxy accepted")
+		}
+	}
+	args := []string{"-config", testConfig(t, cfg), "-hc", fixtureExe(t)}
+	o, _, e := parse(args, false)
+	if e != nil || o.local || o.remote || !o.External.Enabled || o.External.Hours != 4 {
+		t.Fatal("external only", e)
+	}
+	o, _, e = parse(append(args, "-local-only"), false)
+	if e != nil || !o.local || o.External.Enabled {
+		t.Fatal("local override", e)
+	}
+}

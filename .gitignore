@@ -103,3 +103,5 @@ coverage/
 /tunnel/cmd/amber-web/amber-web
 /out/
 dist/
+
+*.toml.auth/

@@ -136,7 +136,7 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "POST only", 405)
 		return
 	}
-	if origin := r.Header.Get("Origin"); (!download || origin != "") && origin != "http://"+r.Host {
+	if origin := r.Header.Get("Origin"); (!download || origin != "") && origin != s.origin(r.Host) {
 		http.Error(w, "invalid origin", 403)
 		return
 	}

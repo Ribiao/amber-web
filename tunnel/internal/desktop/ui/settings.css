@@ -414,3 +414,32 @@
   .shortOverlay #prefContent{padding-block:9px}
   .shortOverlay #files #filePlaces{display:none}
 }
+
+#authDialog{width:min(504px,96vw);max-height:min(90dvh,var(--view-height));padding:0;overflow:auto;overflow-wrap:anywhere;border-radius:20px}
+#authDialog header{height:auto;display:flex;justify-content:space-between;gap:14px;padding:18px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+#authTitle{font-size:19px;margin:0 0 3px;color:var(--ink)}
+#authDialog small{display:block;color:var(--muted);font-size:13px;line-height:1.55}
+#authBody{padding:18px 22px 22px}
+#authDialog button,#authOpen{padding:8px 12px;border-radius:10px;min-height:38px}
+#authDialog button:not(.primary),#authOpen{background:var(--hover)}
+#authDialog button:hover,#authOpen:hover{filter:brightness(.94)}
+#authDialog button.danger,#authReset{color:var(--red);background:transparent}
+.authTools,#authActions,#authList .prefRow,#authList h3{display:flex;gap:8px;align-items:center;justify-content:space-between}
+#authList h3{font-size:14px;margin:22px 0 6px}
+#authList .prefRow{padding:12px 0;border-bottom:1px solid var(--line);line-height:1.65;font-size:14px}
+#authList .prefRow button{min-height:36px;color:var(--amber)}
+#authList .prefRow span{min-width:0}
+#authList b{font-size:12px;font-weight:500;color:var(--ok);margin-left:8px}
+#authList b.offline{color:var(--muted)}
+#authActions{margin-top:16px;flex-wrap:wrap}
+#authStep{text-align:center;padding:4px 0}
+#authStep h3{margin:5px 0 14px;font-size:20px}
+#authStep .authTools{justify-content:center;gap:12px}
+#authStep button{min-width:100px;min-height:42px}
+#authConfirm.destructive{background:var(--red);color:var(--panel)}
+#pairQR{width:min(100%,238px);display:block;margin:10px auto;border-radius:15px;box-shadow:0 0 0 1px var(--line)}
+#authCode{font:600 26px/1.5 ui-monospace,monospace;letter-spacing:.08em}
+#authTime{display:block;color:var(--amber);font-variant-numeric:tabular-nums}
+#authHint,#authNote{font-size:14px;line-height:1.7}
+#authHint{margin:10px auto 22px;max-width:340px}
+#authNote:not(:empty){margin-top:12px;color:var(--amber)}
