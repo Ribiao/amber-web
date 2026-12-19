@@ -11,6 +11,7 @@
 | 设置面板、搜索、主题和保存 | `ui/settings.js`、`ui/settings.css`、`ui/index.html`。与终端共用的主题变量在 `ui/app.css` |
 | 按键编辑与执行 | `ui/key-editor.js` 编辑设置草稿，`ui/keys.js` 只在正常操作时派发按键和附件 |
 | 工作区改名、目录绑定、新终端默认路径 | `ui/workspaces.js` 保存本地分组和目录，启动时使用 HC 现有的 cwd 字段 |
+| 分屏 | `ui/panes.js` 维护二叉树、最小尺寸及窗格坐标。`ui/pane-ui.js` 与 `ui/panes.css` 负责拖拽、分隔线与自适应显示。`app.js` 按终端身份管理可见连接、焦点与缓存 |
 | Mac 目录选择与新建 | `ui/folders.js`、`ui/folders.css`，由 `directoryClient` 调用 `POST /workspace/directories` |
 | 路径展开、链接和目录句柄 | `tunnel/internal/workspacefs/` 由目录选择和普通文件浏览共用，实际读写遵循服务进程的系统权限 |
 | 路由、请求格式、错误状态 | `tunnel/internal/desktop/server.go` 校验来源，`directories.go` 处理目录请求，`files.go` 处理文件请求 |
@@ -41,6 +42,10 @@ HC 回放可能不保留链接目标和软换行标记。独占一行且填满�
 在 `tunnel` 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证链接命中、跨行确认、拖动和长按、文件字节以及鼠标事件互斥。
 
 ## 终端输出传输
+
+每个标签可以包含 1 至 4 个终端。窗口变窄、最大化和切换窗格时，按 HC 地址和创建时间复用已接入的 iframe。每个终端独立解码、确认输出、重连。前台优先处理回显，其他可见终端将小批输出合并约 160 毫秒，首屏、交互或积压达到 32 KiB 时提前处理。隐藏窗格暂停解码和绘制，沿用有界缓存与到期回收。
+
+Amber 的 `POST /api` 列表请求可以带 `includePanes: true`，返回 `{tabs, groups}`。旧版列表仍返回数组。分屏操作只提交本次变更涉及的终端身份与分组顺序，服务端 `internal/desktop/panes.go` 根据 HC 当前列表校验后写入用户配置目录下的 `Amber Web/panes-<端口>-<会话摘要>.json`。文件不含终端内容、工作目录、输入或焦点。终端列表、输入和渲染继续使用现有 HC 接口。
 
 `internal/desktop/terminal_output.go` 和 `ui/terminal-stream.js` 只扩展 Amber 的 `/attach` 下行。每次连接独占一条 Zstd 流，窗口 64 KiB。各标签共享编译后的 Wasm 模块，解码器、窗口和计数独立。HC、浏览器按键、控制消息和文件接口维持原有格式。
 
@@ -84,6 +89,8 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestProjectFilesBrowser$' -v ./internal/desktop`，验证工作区起点、系统目录、链接、上传选目录、截图和迟到的上传结果。
 - `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
 - `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
+- `node web-terminal/panes-check.cjs` 用真实渲染器和模拟会话验证分屏、拖拽、焦点与输入法、最大化、后台暂停、单个连接恢复、手机选择和宽度切换。
+- macOS 可用 `AMBER_ROUNDS=5 node web-terminal/panes-bench.cjs "/path/to/Amber Web.app/Contents/MacOS/AmberWeb"`，需要本机的 hc、Python 3 和 Playwright。使用临时 HOME、独立 HC 会话和四个伪终端，在相同程序中交替测试全速与分级调度。核对每路输出字节及画布像素，再记录绘制次数、解析和绘制总耗时，以及三路输出下的按键回显。此测试使用本机回环网络，计时截止于画布绘制。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
 - `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比增量绘制和逐字完整重绘。
 - `node web-terminal/batch-bench.cjs --scroll --plain "旧版.app" "dist/web/Amber Web.app"` 在相同历史输出上派发 120 次滚轮事件，检查每次滚动位置并分别统计事件处理、绘制及包含等待下一帧的总耗时。

@@ -2,6 +2,7 @@ package main
 
 import (
 	"amber/hc"
+	"amber/internal/desktop"
 	"amber/internal/meshnet"
 	"amber/internal/update"
 	_ "embed"
@@ -49,6 +50,7 @@ type config struct {
 
 type options struct {
 	config
+	panes         *desktop.PaneGroups
 	updates       *update.Manager
 	path          string
 	local, remote bool

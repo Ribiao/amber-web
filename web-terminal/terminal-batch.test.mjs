@@ -7,15 +7,20 @@ const source=readFileSync(new URL('../tunnel/internal/desktop/ui/terminal-batch.
 const K=1024;
 function harness(rate=.9){
   let at=0,stamp=0,id=0,visible=true,errors=0,decoded=0;
+  let foreground=true;
+  const timers=new Map();
   const frames=new Map(),writes=[],priority=[],first=[],memory=new Uint8Array(64*K);
   const ctx={
     window:{},performance:{now:()=>at},
+    setTimeout(fn,delay){timers.set(id,{fn,due:at+delay});return id++},
+    clearTimeout:index=>timers.delete(index),
     requestAnimationFrame:fn=>{frames.set(id,fn);return id++},
     cancelAnimationFrame:index=>frames.delete(index)
   };
   vm.runInNewContext(source,ctx);
   const queue=ctx.window.createTerminalBatcher({
     visible:()=>visible,
+    foreground:()=>foreground,
     decode(part){
       if(!part.kind)return part;
       if(part.bad)throw Error('broken block');
@@ -27,7 +32,8 @@ function harness(rate=.9){
     receive(b,echo,reply){writes.push(Buffer.from(b));priority.push(echo);first.push(reply);at+=rate*b.length/(64*K)},
     invalid(){errors++;queue.clear()}
   });
-  return {queue,frames,writes,priority,first,
+  return {queue,frames,writes,priority,first,timers,
+    set foreground(v){foreground=v;if(v)queue.resume()},
     get decoded(){return decoded},get errors(){return errors},
     set rate(value){rate=value},
     push(b){queue.push(b)},
@@ -35,6 +41,7 @@ function harness(rate=.9){
     show(){visible=true;queue.resume()},
     frame(dt=1000/60,delay=0){
       stamp+=dt;at=Math.max(stamp+delay,at);
+      for(const [i,timer] of [...timers])if(at>=timer.due&&timers.delete(i))timer.fn();
       for(const [i,fn] of [...frames])if(frames.delete(i))fn(stamp);
     },
     finish(){for(let i=0;frames.size&&i<500;i++)this.frame();assert.equal(frames.size,0)}
@@ -319,4 +326,46 @@ test('corrupt blocks, oversized frames and unread output are bounded before deli
   assert.equal(h.frames.size,1);
   h.queue.clear();h.finish();
   assert.equal(h.writes.length,0);
+});
+
+test('unfocused panes coalesce small fragments without idle ticks, promote immediately and retain paused credit',()=>{
+  const h=harness(0);
+  h.foreground=false;
+  h.push(block(Buffer.from('first')));
+  assert.equal(h.writes.length,1);
+  for(const text of ['a','b','c']){h.frame(50);h.push(block(Buffer.from(text)))}
+  assert.equal(h.decoded,1);
+  assert.equal(h.frames.size,0);
+  assert.equal(h.timers.size,1);
+  h.frame(12);
+  assert.equal(h.writes[1].toString(),'abc');
+  assert.equal(h.timers.size+h.frames.size,0);
+  h.push(block(Buffer.from('d')));
+  h.foreground=true;
+  assert.equal(h.timers.size,0);
+  h.frame();assert.equal(h.decoded,5);
+  h.foreground=false;
+  h.push(block(Buffer.from('e')));h.hide();
+  h.push(block(Buffer.from('f')));h.frame(1000);
+  assert.equal(h.decoded,5);
+  assert.equal(h.frames.size+h.timers.size,0);
+  h.show();h.frame();
+  assert.equal(Buffer.concat(h.writes).toString(),'firstabcdef');
+  h.push(block(Buffer.from('g')));
+  h.queue.clear();
+  assert.equal(h.timers.size+h.frames.size,0);
+});
+
+test('a sustained secondary output stream keeps draining in byte order before its timer',()=>{
+  const h=harness(1);
+  h.foreground=false;
+  const data=Array.from({length:36},(_,i)=>Buffer.alloc(32*K,i));
+  for(const chunk of data)h.push(block(chunk));
+  assert.equal(h.timers.size,0);
+  assert.ok(h.frames.size);
+  h.frame();
+  assert.ok(h.decoded>1&&h.decoded<10);
+  h.finish();
+  assert.equal(h.errors,0);
+  assert.deepEqual(Buffer.concat(h.writes),Buffer.concat(data));
 });

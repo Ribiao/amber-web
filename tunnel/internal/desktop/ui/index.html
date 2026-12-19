@@ -7,7 +7,7 @@
   <title>Amber · 工作区</title>
   <link rel="icon" href="/amber.svg">
   <link rel="stylesheet" href="app.css"><link rel="stylesheet" href="keys.css"><link rel="stylesheet" href="files.css">
-  <link rel="stylesheet" href="folders.css"><link rel="stylesheet" href="settings.css">
+  <link rel="stylesheet" href="folders.css"><link rel="stylesheet" href="settings.css"><link rel="stylesheet" href="panes.css">
 </head>
 <body>
 <dialog id="drawer" aria-label="工作区导航"></dialog>
@@ -38,6 +38,9 @@
     <button id="toggle" aria-controls="navigation" aria-haspopup="dialog" data-icon="panel" title="展开侧栏"></button>
     <nav id="tabs" aria-label="工作区标签"></nav>
     <button id="add" data-icon="plus" title="新建终端"></button>
+    <div class="spacer"></div>
+    <button id="paneSplit" data-icon="splitRight" aria-haspopup="dialog" aria-controls="tabMenu" title="拆分终端" hidden>分屏</button>
+    <button id="paneRestore" data-icon="restorePane" title="还原分屏" hidden>还原分屏</button>
   </header>
   <section id="stage">
     <div id="home">
@@ -64,7 +67,6 @@
       </section>
       <p id="shortcuts" hidden><kbd>⌘ K</kbd> 搜索 &nbsp; · &nbsp; <kbd>⌃ ⇧ ←</kbd> <kbd>⌃ ⇧ →</kbd> 切换标签</p>
     </div>
-    <div id="notice" role="status" hidden></div>
   </section>
   <section id="tools" hidden>
     <div id="compose" hidden><button id="draftGrip" aria-label="上下拖动输入框" hidden>⠿</button><button id="attach" title="附加文件，也可粘贴或拖放" data-icon="clip"></button><textarea id="draftText" rows="2" autocomplete="off" placeholder="输入文字，确认后发送"></textarea><button id="sendText" data-icon="send" title="发送并回车"></button><button id="discard" title="收起输入框" data-icon="close"></button></div>
@@ -243,7 +245,7 @@
       <div class="prefCard" id="privacyRow">
         <div class="prefBlock">
           <h3>数据存储</h3>
-          <small>工作区设置、常用按键和快捷回复保存在此浏览器。粘贴到终端的截图保存在项目的 <code>.amber/screenshots/</code> 目录。</small>
+          <small>此浏览器保存工作区设置、分屏比例、常用按键和快捷回复。分屏记录在服务器上仅保存同组终端的标识和顺序，方便其他设备切换。粘贴到终端的截图保存在项目的 <code>.amber/screenshots/</code> 目录。</small>
         </div>
       </div>
       <div id="licenseRow">
@@ -365,6 +367,7 @@
   <div id="fileFoot"><span id="fileCount"></span><span class="spacer"></span><span id="fileHint"></span></div>
 </dialog>
 <script src="file-client.js"></script><script src="workspaces.js"></script>
+<script src="panes.js"></script><script src="pane-ui.js"></script>
 <script src="terminal-stream.js"></script><script src="terminal-batch.js"></script>
 <script src="app.js"></script>
 <script src="folders.js"></script><script src="keys.js"></script>

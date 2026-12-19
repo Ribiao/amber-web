@@ -111,7 +111,7 @@ jobs:
           NODE_PATH: ${{ github.workspace }}/web-terminal/node_modules
         run: |
           failed=0
-          for check in tabs recovery settings updates viewport pixel; do
+          for check in tabs panes recovery settings updates viewport pixel; do
             node "web-terminal/$check-check.cjs" || failed=1
           done
           node deploy/migration-check.cjs || failed=1

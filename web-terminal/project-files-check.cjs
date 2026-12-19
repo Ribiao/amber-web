@@ -104,7 +104,7 @@ async function exercise(browser,mode,width,height,touch){
     ctx.fillStyle='#ffc078';ctx.font='20px monospace';ctx.fillText('Amber',30,55);
     return c.toDataURL().split(',')[1];
   });
-  const paste=async(name,picture=true)=>page.frameLocator('iframe:not([hidden])').locator('#term textarea').evaluate((el,{name,png,picture})=>{
+  const paste=async(name,picture=true)=>page.frameLocator('.terminalPane.focused iframe:not([hidden])').locator('#term textarea').evaluate((el,{name,png,picture})=>{
     const data=new DataTransfer();
     data.items.add(new File([picture?Uint8Array.from(atob(png),c=>c.charCodeAt(0)):'file'],name,{type:picture?'image/png':'text/plain'}));
     el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));
@@ -146,6 +146,20 @@ async function exercise(browser,mode,width,height,touch){
   await click(entry('Notes'));await wait('#confirmUpload:enabled');await click('#confirmUpload');await done();
   assert.equal(fs.readFileSync(A+'/Notes/'+ordinary,'utf8'),'file');
   assert.equal(sent.shift()[1],A+'/Notes/'+ordinary+' ');
+  if(!touch){
+    await click('#paneSplit');await click('.paneChoice[data-address=t12]');await ready('t12');
+    const pending=stall();
+    await paste('image.png');const upload=await pending;
+    await click('[data-address=t10] .paneLabel');await ready('t10');
+    await upload.continue();await done();
+    assert.deepEqual(sent,[],'must not inject a late upload into either visible PTY');
+    assert.equal((await page.inputValue('#draftText')).trim(),first);
+    await click('[data-address=t12] .paneLabel');await ready('t12');
+    const saved=(await page.inputValue('#draftText')).trim();
+    assert.equal(path.dirname(saved),shots(A));assert.notEqual(saved,first);
+    assert.ok(fs.readFileSync(saved).equals(Buffer.from(png,'base64')));
+    await click('[data-address=t10] .paneLabel');await ready('t10');
+  }
   const late=stall();
   await paste('image.png');const queued=await late;
   await page.evaluate(()=>{assignWorkspace(current,'Beta');render()});

@@ -190,6 +190,7 @@ func localConfig(bin, session string, port int) (*server, string, error) {
 // Listener keeps per-origin Host checks, HTTP lifetime and sockets separate.
 // Cancelling its context also releases hijacked terminal and event connections.
 type Listener struct {
+	Panes                       *PaneGroups
 	HC, Session, Peer, Releases string
 	Port                        int
 	Updates                     *update.Manager
@@ -234,6 +235,7 @@ func (o Listener) bind(ctx context.Context, network *meshnet.Network) (func() er
 		return nil, err
 	}
 	s.updates = o.Updates
+	s.panes = o.Panes
 	start, err := serveOn(ctx, s, lock, listener)
 	if err == nil && s.updates != nil {
 		s.updates.Ready()

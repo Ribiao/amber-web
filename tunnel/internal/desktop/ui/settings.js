@@ -204,7 +204,7 @@ window.amberSettings=(()=>{
     ['versionRow','Amber Web 版本','关于 复制 版本号 version about'],
     ['versionRow','服务端平台与构建编号','部署 提交 build commit'],
     ['updateRow','检查更新与自动升级','服务端 手动升级 版本 GitHub update upgrade'],
-    ['privacyRow','数据存储','隐私 工作区 快捷回复 截图'],
+    ['privacyRow','数据存储','隐私 工作区 分屏 窗格 快捷回复 截图'],
     ['licenseRow','终端组件许可','开源 协议 Ghostty Zstandard MIT BSD license']
   ];
   const results=get('prefResults');
@@ -397,8 +397,8 @@ window.amberSettings=(()=>{
     if(appearanceChanged||alertsChanged)Object.assign(layout,data);
     if(appearanceChanged)syncPalette();
     if(toolsChanged)catalog.apply(tools);
-    if(resized)active?.frame.contentWindow.setTerminalFontSize?.(size);
-    if(contrastChanged)active?.contrast();
+    if(resized)eachView(v=>v.frame.contentWindow.setTerminalFontSize?.(size));
+    if(contrastChanged)eachView(v=>v.contrast());
     dialog.close();
   }
   function busy(value){

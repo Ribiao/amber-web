@@ -3,6 +3,11 @@
 const rendererURL='/surface'+new URL(document.currentScript.src).search;
 const get = id => document.getElementById(id);
 const paths = {
+  splitRight:'M3 4h18v16H3zM12 4v16M15 12h3m-1.5-1.5v3',
+  splitDown:'M3 4h18v16H3zM3 12h18M10 16h4m-2-2v4',
+  maximizePane:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
+  restorePane:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
+  extractPane:'M10 4H4v16h16v-6M14 4h6v6m0-6-10 10',
   info:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0M12 11v5m0-9v.5',
   mouse:'M5 9a7 7 0 0 1 14 0v6a7 7 0 0 1-14 0V9M12 6v4',
   palette:'M12 3a9 9 0 1 0 0 18c1.6 0 2.2-1.2 1.5-2.4-1-1.7.1-3.6 2.2-3.6H17c3 0 4-2 4-4 0-4.5-4-8-9-8ZM7 13h.25M8.5 9h.25M13 7h.25M17 10h.25',
@@ -165,8 +170,10 @@ let layout=read('layout',{groups:[],prefs:{},fold:[],open:[],hide:false});
 if(typeof layout.agentHeight==='string'&&/^\d+dvh$/.test(layout.agentHeight))
   layout.agentHeight=layout.agentHeight.replace('dvh','%');
 const fontSize=()=>layout[fontKey]??defaultFont;
-let revision=0,dragKey=null,selection=0;
+let revision=0,dragKey=null,dragKind='',selection=0;
 const warm=new Map();
+const mounted=new Map();
+const panes=terminalPanes.forest(layout);
 // An HC first paint contains cells, not Kitty image data. Keep small direct
 // transfers in this page only. A fresh renderer may use them on an explicit
 // placement, never by guessing which thumbnail belongs at an old position.
@@ -208,7 +215,7 @@ function remember(k){
   }catch{}
 }
 let rows=[],current=null,active=null,loaded=false,events,refreshing,refreshAgain=false;
-let refreshTimer,eventTimer,noticeTimer,retries=0,eventDelay=600,leaving=false;
+let refreshTimer,eventTimer,noticeTimer,eventDelay=600,leaving=false;
 let resumeChecks=false,hiddenSince=pageActivity.hidden?Date.now():0;
 const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 // An OS offline report is only a reason to defer automatic retries after
@@ -223,6 +230,7 @@ const title=t=>pref(t).name||t.Title||t.Program||t.Address;
 const label=t=>title(t)===t.Program?t.Program:title(t)+' · '+t.Program;
 const state=s=>({working:'运行中',running:'运行中',live:'在线',blocked:'待处理',waiting:'等待输入',done:'完成',error:'出错',idle:'空闲',finished:'已结束'})[s]||s;
 const spaces=workspaceCatalog(layout);
+const deck=createPaneDeck(get('stage'));
 const groups=()=>[...new Set(['默认',...spaces.names(),...rows.map(group)])];
 function warn(msg) {
   set('toast',msg);get('toast').hidden=false;
@@ -243,17 +251,17 @@ get('compression').onclick=()=>{
   warn(active.output.summary());
   focus();
 };
-function notice(text,actions=false){
-  const box=get('notice');
+function notice(slot,text,actions=false){
+  const box=slot.notice;
   box.hidden=!text;box.replaceChildren();
   if(!text)return;
   box.append(node('span',text));
   if(!actions)return;
-  const key=current;
+  const key=slot.key;
   const retry=btn('重新连接',()=>{
-    if(key!==current)return;
+    if(mounted.get(key)!==slot)return;
     const t=find(key);
-    if(t)openTab(t);else home();
+    if(t)attachPane(slot);else queueRefresh();
   },'refresh');
   retry.append('重试');
   const back=btn('返回工作区',home);
@@ -390,16 +398,16 @@ function shortcut(e) {
   e.preventDefault();e.stopPropagation();
 }
 document.addEventListener('keydown',shortcut,true);
-// Dragging changes this browser's layout only. Never interpret an external
-// drop (or text from a terminal) as a request to send input.
-function draggable(el,k){
+// Only accept internal layout drags. Never interpret an external drop
+// (or text from a terminal) as a request to send input.
+function draggable(el,k,kind='row'){
   el.draggable=true;
   el.ondragstart=e=>{
-    dragKey=k;
+    dragKey=k;dragKind=kind;deck.dragStart();
     e.dataTransfer.effectAllowed='move';
     e.dataTransfer.setData('application/x-amber-tab',k);
   };
-  el.ondragend=()=>{dragKey=null};
+  el.ondragend=deck.dragStop;
 }
 function destination(el,onDrop){
   el.ondragover=e=>{
@@ -410,7 +418,7 @@ function destination(el,onDrop){
   el.ondrop=e=>{
     el.classList.remove('over');
     if(!dragKey||!find(dragKey)||e.dataTransfer.getData('application/x-amber-tab')!==dragKey)return;
-    e.preventDefault();onDrop(dragKey);dragKey=null;
+    e.preventDefault();onDrop(dragKey);deck.dragStop();
     persist();render();revealCurrentTab();focus();
   };
 }
@@ -422,22 +430,84 @@ function workspace(){
 }
 function groupOrDefault(t){return t?group(t):'默认'}
 function visibleTabs(){
-  const name=workspace();
-  return layout.open.map(find).filter(t=>t&&group(t)===name);
+  const name=workspace(),seen=new Set(),tabs=[];
+  for(const k of layout.open){
+    const t=find(k),tree=panes.root(k);
+    if(!t||group(t)!==name||seen.has(tree))continue;
+    seen.add(tree);
+    const members=panes.members(k);
+    const selected=members.includes(current)?current:layout.recent?.find(x=>members.includes(x));
+    tabs.push(find(selected)||t);
+  }
+  return tabs;
 }
 function revealCurrentTab(){
   get('tabs').querySelector('.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
 }
 function assignWorkspace(k,name){
+  if(find(k)&&group(find(k))!==name&&panes.members(k).length>1){
+    const before=panes.members(k);
+    panes.detach(k);sharePanes(before);
+  }
   layout.prefs[k]={...layout.prefs[k],group:name};
   if(current===k)layout.space=name;
   if(layout.expanded&&!layout.expanded.includes(name))layout.expanded.push(name);
 }
-function syncTabs(){
+const paneSpace=k=>find(k)&&group(find(k));
+let canSharePanes=false,pendingGroups=0,groupWrites=Promise.resolve();
+function sharePanes(changed){
+  if(!canSharePanes)return;
+  const keys=[...new Set(changed)];
+  const groups=panes.groups().filter(g=>g.some(k=>keys.includes(k)));
+  pendingGroups++;layout.localPanes=true;
+  // Serialize edits so an earlier response can never undo a later drop.
+  groupWrites=groupWrites.then(()=>api({op:'panes',change:{keys,groups}}))
+    .then(()=>{
+      revision++;
+      if(pendingGroups===1){delete layout.localPanes;persist()}
+    })
+    .catch(()=>warn('分屏暂时仅保存在此浏览器'))
+    .finally(()=>{pendingGroups--});
+}
+function syncTabs(incoming){
   layout.closed=(layout.closed||[]).filter(find);
   const hidden=new Set(layout.closed);
   const next=[...new Set([...layout.open.filter(find),...rows.map(id)])].filter(k=>!hidden.has(k));
-  if(JSON.stringify(next)!==JSON.stringify(layout.open)){layout.open=next;persist()}
+  const before=JSON.stringify(layout.panes);
+  const changed=JSON.stringify(next)!==JSON.stringify(layout.open);
+  layout.open=next;
+  panes.reconcile(paneSpace);
+  canSharePanes=Array.isArray(incoming);
+  if(canSharePanes&&!pendingGroups&&!layout.localPanes){
+    // Never let a remote edit silently resize a working desktop PTY.
+    // A narrow screen always projects just its current member.
+    if(!loaded||!current||!deck.wide())panes.follow(incoming,paneSpace);
+  }
+  const regrouped=JSON.stringify(layout.panes)!==before;
+  if(changed||regrouped)persist();
+  return regrouped;
+}
+function joinPane(k,target,side,whole=false){
+  const t=find(k),owner=find(target);
+  if(!t||!owner||!layout.open.includes(target)){warn('原终端已经结束或关闭');return false}
+  if(group(t)!==group(owner)){warn('只能合并同一工作区的终端');return false}
+  const changed=[...panes.members(k),...panes.members(target)];
+  const size=new Set([...panes.members(target),...(whole?panes.members(k):[k])]).size;
+  if(size>terminalPanes.max){
+    warn('一个标签最多放 4 个终端');return false;
+  }
+  if(!panes.join(k,target,side,whole,deck.fits)){
+    warn('空间不足，请换个分屏方向或扩大窗口');return false;
+  }
+  deck.unzoom();sharePanes(changed);openTab(t);return true;
+}
+function extractPane(k){
+  const t=find(k),before=panes.members(k);
+  if(!t||before.length<2)return;
+  panes.detach(k);
+  layout.open=layout.open.filter(v=>v!==k);
+  layout.open.splice(1+layout.open.findLastIndex(v=>before.includes(v)),0,k);
+  deck.unzoom();sharePanes(before);openTab(t);
 }
 function dotFor(t){
   const dot=node('i','',t.State);dot.title=state(t.State);return dot;
@@ -583,7 +653,7 @@ document.addEventListener('pointerdown',e=>{
 },true);
 for(const event of ['pointerup','pointercancel','dragend','blur'])window.addEventListener(event,releasePress);
 function redrawList(){
-  if(pressed!==null)redrawPending=true;
+  if(pressed!==null||dragKey)redrawPending=true;
   else render();
 }
 function render(){
@@ -599,27 +669,39 @@ function render(){
     }else b.append(programIcon(t),node('span',shortTitle(t,group(t)),'clip'),node('code',t.Address));
     if(!['live','idle'].includes(t.State))b.append(dotFor(t));
     tabContext(wrap,t);
-    b.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(k)}};
-    draggable(b,k);
+    b.onauxclick=e=>{if(e.button===1){e.preventDefault();closeTab(k,true)}};
+    draggable(b,k,'tab');
     destination(wrap,src=>{
-      const old=layout.open.indexOf(src),to=layout.open.indexOf(k);
-      if(old<0||group(find(src))!==group(t))return;
-      layout.open.splice(old,1);
-      layout.open.splice(to,0,src);
+      if(group(find(src))!==group(t))return;
+      if(dragKind==='pane'){extractPane(src);return}
+      const source=panes.members(src),dest=panes.members(k);
+      const old=layout.open.findIndex(v=>source.includes(v)),to=layout.open.findIndex(v=>dest.includes(v));
+      if(old<0||to===old)return;
+      layout.open=layout.open.filter(v=>!source.includes(v));
+      const at=old<to?layout.open.findLastIndex(v=>dest.includes(v))+1:layout.open.findIndex(v=>dest.includes(v));
+      layout.open.splice(at,0,...source);
     });
     wrap.append(b);
+    const members=panes.members(k),grouped=members.length>1;
+    if(grouped){
+      const pos=(members.indexOf(k)+1)+'/'+members.length;
+      const choose=btn('切换窗格 '+pos,e=>showTabMenu(t,e.currentTarget,null,'members'));
+      choose.className='paneCount';choose.setAttribute('aria-haspopup','dialog');
+      choose.append(pos,icon('down'));wrap.append(choose);
+    }
     if(current===k){
       b.setAttribute('aria-current','page');
-      wrap.append(tabMenuButton(t,'tabOptions','down'));
+      wrap.append(tabMenuButton(t,'tabOptions',grouped?'more':'down'));
     }
     if(!touchMode){
-      const close=btn('关闭标签 '+t.Address+'，保留程序',()=>closeTab(k),'close');
+      const close=btn('关闭标签 '+(grouped?members.length+' 个窗格':t.Address)+'，保留程序',()=>closeTab(k,true),'close');
       close.className='tabClose';wrap.append(close);
     }
     return wrap;
   });
   get('tabs').replaceChildren(...tabs);
   get('home').hidden=!!current;document.body.classList.toggle('inTerminal',!!current);
+  deck.update();
   window.keyTools?.sync(current);
   window.amberImages?.sync(current);
   const t=find(current);
@@ -634,12 +716,13 @@ function render(){
   const add=get('add');
   add.title='在「'+workspace()+'」新建终端';
   add.setAttribute('aria-label',add.title);
-  if(t)active?.contrast();
+  if(t)eachView(v=>v.contrast());
   for(const name of ['add','create'])get(name).disabled=!loaded;
   if(!current){set('dims','');renderHome()}
 }
 async function api(data) {
-  const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal:AbortSignal.timeout(15000)});
+  const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),
+    keepalive:data.op==='panes',signal:AbortSignal.timeout(15000)});
   if(res.status===403) {
     loaded=false;rows=[];pictureStore.clear();home();events?.close();events=null;
     throw Error('请检查 NetBird 连接和设备权限');
@@ -656,18 +739,24 @@ async function refresh(){
   refreshing=(async()=>{
     try{
       const before=revision;
-      const next=await api({op:'list'});
+      const snapshot=await api({op:'list',includePanes:true});
+      const next=Array.isArray(snapshot)?snapshot:snapshot.tabs;
       if(before!==revision){refreshAgain=true;return}
       if(leaving)return;
       const changed=!loaded||JSON.stringify(rows)!==JSON.stringify(next);
+      const siblings=current?panes.members(current):[];
       rows=next;
       if(changed)for(const [id,item] of pictureStore)if(!find(item.k))pictureStore.delete(id);
+      const regrouped=syncTabs(snapshot.groups);
       loaded=true;
       if(!events)watch();
       for(const k of warm.keys())if(!find(k))evict(k);
-      if(current&&!find(current)){home();warn('原终端已经结束')}
-      syncTabs();
-      status('已连接','ok');if(changed)redrawList();
+      if(current&&!find(current)){
+        const survivor=siblings.map(find).find(Boolean);
+        if(survivor)openTab(survivor);else home();
+        warn('原终端已经结束');
+      }
+      status('已连接','ok');if(changed||regrouped)redrawList();
       if(restore&&pageActivity.hidden)pendingRefresh=true;
       else if(restore){
         const tab=find(restore);restore='';
@@ -702,7 +791,7 @@ function pauseNetwork(){
   if(refreshTimer){clearTimeout(refreshTimer);refreshTimer=null;pendingRefresh=true}
   if(!canWatch())clearTimeout(eventTimer);
   events?.cancelProbe();
-  active?.pauseRecovery();
+  eachView(v=>v.pauseRecovery());
 }
 function resumeNetwork(check){
   if(offline||leaving)return;
@@ -715,7 +804,7 @@ function resumeNetwork(check){
     pendingRefresh=false;
     if(!loaded)refresh();else queueRefresh();
   }
-  active?.resumeRecovery(check);
+  eachView(v=>v.resumeRecovery(check));
 }
 pageActivity.addEventListener('change',()=>{
   if(pageActivity.hidden){
@@ -726,7 +815,8 @@ pageActivity.addEventListener('change',()=>{
     hiddenSince=0;
     resumeNetwork(check);
   }
-  active?.syncActivity();
+  if(!pageActivity.hidden&&!leaving)deck.update();
+  eachView(v=>v.syncActivity());
 });
 window.addEventListener('offline',()=>{if(!localHost){offline=true;pauseNetwork()}});
 window.addEventListener('online',()=>{offline=false;resumeNetwork(true)});
@@ -777,8 +867,8 @@ function watch() {
     if(ws!==events)return;
     const [address,kind]=JSON.parse(e.data);
     eventDelay=600;
-    notifyTask(address,kind);
-    queueRefresh();
+    if(address)notifyTask(address,kind);
+    queueRefresh(kind==='panes'?40:450);
   };
   ws.onclose=()=>{
     if(events!==ws||leaving||!loaded)return;
@@ -795,7 +885,7 @@ function trimWarm(){
   const MiB=1024*1024;
   const memory=navigator.deviceMemory||(navigator.hardwareConcurrency<=2?2:touchMode?4:8);
   const small=memory<=2;
-  const slots=small?1:touchMode||memory<=4?3:5;
+  const slots=Math.max(0,(small?2:touchMode||memory<=4?4:6)-Math.max(1,mounted.size));
   let budget=(small?36:touchMode?64:memory<=4?96:144)*MiB;
   let retained=0;
   // Newest first. An oversized canvas shouldn't evict every smaller tab.
@@ -808,79 +898,110 @@ function trimWarm(){
 function evict(k){
   const view=warm.get(k);
   if(!view)return;
-  warm.delete(k);view.dispose();
+  warm.delete(k);view.dispose();view.slot.el.remove();
 }
 function releaseViews(){
   for(const k of warm.keys())evict(k);
-  detach();
+  for(const slot of mounted.values()){
+    slot.view?.dispose();slot.el.remove();
+  }
+  active=null;mounted.clear();showCompression();
 }
-function park(){
-  if(!active?.active()||!layout.open.includes(current)){detach();return}
-  const old=active;active=null;
-  old.pause();warm.set(current,old);
-  trimWarm();
+function eachView(fn){
+  for(const slot of mounted.values())if(slot.view)fn(slot.view);
 }
-function detach(keepScreen=false){
-  const old=active;
-  active=null;
-  const screen=old?.dispose(keepScreen);
-  showCompression();notice('');
-  return screen;
+// Diff by generation, never by position. A focus change within an existing
+// split needs no new iframe, socket, PTY resize or history replay.
+function syncVisible(leaves,decorate){
+  const previous=active;
+  if(previous&&previous.slot.key!==current){
+    previous.frame.contentWindow?.setPaneFocus?.(false);
+    previous.frame.contentWindow?.closeTerminalEditor?.();
+    previous.frame.contentWindow?.setDraftState?.(false,false);
+  }
+  for(const [k,slot] of mounted){
+    if(leaves.has(k))continue;
+    mounted.delete(k);slot.notice.id='';
+    const v=slot.view;
+    if(v?.connected()&&layout.open.includes(k)&&find(k)&&loaded&&!leaving){
+      v.pause();warm.set(k,v);
+    }else{v?.dispose();slot.el.remove()}
+  }
+  const wake=[];
+  for(const [k,box] of leaves){
+    let slot=mounted.get(k);
+    if(!slot){
+      const cached=warm.get(k);
+      if(cached&&!cached.connected())evict(k);
+      slot=warm.get(k)?.slot||deck.create(k);
+      warm.delete(k);mounted.set(k,slot);wake.push(slot);
+    }
+    decorate(slot,box);
+  }
+  if(warm.size)trimWarm();
+  active=mounted.get(current)?.view||null;
+  // Establish the selected pane first on a cold multi-terminal restore.
+  wake.sort((a,b)=>Number(b.key===current)-Number(a.key===current));
+  for(const slot of wake){
+    if(slot.view)slot.view.show();
+    else attachPane(slot);
+  }
+  if(active!==previous){
+    if(active)active.promote();
+    else set('dims','');
+    showCompression();
+  }
 }
 function home(){
-  // Viewing the workspace is a navigation, not a request to close tabs.
-  // An access revocation still releases every socket and cached surface.
   if(!loaded)releaseViews();
-  else if(current&&find(current))park();
-  else detach();
-  current=null;remember(null);showCompression();notice('');render();
+  current=null;remember(null);render();
 }
-function closeTab(k) {
-  evict(k);
-  const index=visibleTabs().map(id).indexOf(k);
-  layout.closed=[...new Set([...(layout.closed||[]),k])];
-  layout.open=layout.open.filter(x=>x!==k);persist();
-  if(current===k){
-    const next=visibleTabs()[Math.min(index,visibleTabs().length-1)];
+function closeTab(k,whole=false){
+  const groupKeys=panes.members(k);
+  const remove=whole?groupKeys:[k];
+  const index=visibleTabs().findIndex(t=>groupKeys.includes(id(t)));
+  const sibling=groupKeys.find(key=>!remove.includes(key)&&find(key));
+  layout.closed=[...new Set([...(layout.closed||[]),...remove])];
+  layout.open=layout.open.filter(x=>!remove.includes(x));
+  for(const key of remove){evict(key);panes.detach(key)}
+  persist();
+  if(remove.includes(current)){
+    const tabs=visibleTabs();
+    const next=find(sibling)||tabs[Math.min(index,tabs.length-1)];
     if(next)openTab(next);else home();
   }else render();
 }
 window.surfaceFor=source=>{
-  if(active?.frame.contentWindow!==source)throw Error('stale surface');
-  return active;
+  for(const {view} of mounted.values())if(view?.frame.contentWindow===source)return view;
+  throw Error('stale surface');
 };
-function openTab(t,retry=false){
+function openTab(t){
   if(!loaded)return;
   t=t&&find(id(t));
   if(!t){warn('原终端已经结束');return}
   const k=id(t);
   if(!current)get('stage').scrollTop=0;
-  if(!retry)closeDrawer();
-  if(!retry&&current===k&&active?.active()){focus();return}
-  if(!retry&&current===k&&active?.connecting())return;
-  const cached=warm.get(k);
-  warm.delete(k);
-  // A browser freeze may close both sockets even on a healthy network.
-  // Keep the last painted surface inert for this exact generation only.
-  let lastScreen;
-  if(retry||k===current)lastScreen=detach(retry&&k===current);
-  else park();
+  closeDrawer();
+  const retry=k===current&&mounted.has(k)&&!active?.active()&&!active?.connecting();
   current=k;layout.space=group(t);remember(k);
   layout.recent=[k,...(layout.recent||[]).filter(x=>x!==k)].slice(0,12);
   get('filter').value='';selection=0;
-  if(!retry)retries=0;
   if(!layout.open.includes(k))layout.open.push(k);
-  layout.closed=(layout.closed||[]).filter(x=>x!==k);get('searchBox').hidden=true;persist();render();
-  revealCurrentTab();
-  if(cached){
-    if(cached.connected()){active=cached;notice('');cached.show();focus();return}
-    cached.dispose();
-  }
-  if(!lastScreen){notice('正在接入 '+t.Address+'…');set('dims','')}
+  layout.closed=(layout.closed||[]).filter(x=>x!==k);
+  get('searchBox').hidden=true;persist();render();
+  if(retry&&mounted.has(k))attachPane(mounted.get(k));
+  revealCurrentTab();focus();
+}
+function attachPane(slot,retries=0){
+  const k=slot.key,t=find(k);
+  if(!t||mounted.get(k)!==slot||leaving)return;
+  // Preserve only this terminal's frozen pixels during a reconnect.
+  let lastScreen=slot.view?.dispose(true);
+  notice(slot,lastScreen?'':'正在接入 '+t.Address+'…');
+  if(k===current&&!lastScreen)set('dims','');
   // Start loading the VT in parallel with the iframe and optional decoder.
   const engine=window.amberVt?.();
   const output=window.amberStream?.open();
-  showCompression();
   const frame=node('iframe');frame.title='终端 '+t.Address;
   let ws,ready=false,dimensions,initial,expires,credit=0,creditTimer,framed=false;
   let reconnect,interrupted=false,parkedAt=0;
@@ -893,11 +1014,12 @@ function openTab(t,retry=false){
   // A slow or empty attachment must not keep two renderers indefinitely.
   if(lastScreen)screenTimer=setTimeout(()=>{
     releaseScreen();
-    if(active===view&&!ready)notice('正在恢复 '+t.Address+' · 输入已暂停',true);
+    if(visible()&&!ready)notice(slot,'正在恢复 '+t.Address+' · 输入已暂停',true);
   },400);
   const encode=new TextEncoder();
   const batches=window.createTerminalBatcher({
-    visible:()=>view.active()&&!pageActivity.hidden,
+    visible:()=>visible()&&view.connected()&&!pageActivity.hidden,
+    foreground:()=>view===active,
     decode:p=>framed?output.decode(p):p,
     receive:(bytes,echo,firstReply)=>{
       received=true;retries=0;
@@ -906,43 +1028,48 @@ function openTab(t,retry=false){
     invalid:invalidOutput
   });
   let connecting=true;
+  function visible(){return mounted.get(k)===slot&&slot.view===view}
   function failed(reason){
-    if(active!==view)return;
-    detach();notice(reason,true);
+    if(!visible())return;
+    slot.view=null;view.dispose();
+    if(active===view){active=null;showCompression();set('dims','')}
+    notice(slot,reason,true);
   }
   function retryNow(){
     clearTimeout(reconnect);
-    if(!interrupted||active!==view||current!==k||pageActivity.hidden||offline||leaving||!find(k))return;
+    if(!interrupted||!visible()||pageActivity.hidden||offline||leaving||!find(k))return;
     interrupted=false;
-    retries++;
-    openTab(find(k),true);
+    attachPane(slot,retries+1);
   }
   function lost(code){
     if(interrupted)return;
     releaseScreen();
     batches.clear();output?.close();
     if(warm.get(k)===view){evict(k);queueRefresh();return}
-    if(active!==view)return;
+    if(!visible())return;
     connecting=false;ready=false;clearTimeout(pending);queueRefresh();
     showCompression();
     if(code===4004||code===4001||code===1008){
       failed(code===4004?'HC 未能接入 '+t.Address:code===4001?'终端已结束':'终端请求被拒绝');return;
     }
     interrupted=true;
-    notice('正在恢复 '+t.Address+' · 输入已暂停',true);
+    notice(slot,'正在恢复 '+t.Address+' · 输入已暂停',true);
     if(pageActivity.hidden||offline)return;
     // Back off only while visible. A long outage must not exhaust a
     // fixed retry count and strand the terminal after connectivity returns.
     reconnect=setTimeout(retryNow,Math.min(30000,450*2**Math.min(retries,7)));
   }
   const pending=setTimeout(()=>{
-    if(ready||active!==view)return;
+    if(ready||!visible())return;
     if(!ws&&!pageActivity.hidden){failed('终端界面加载超时');return}
     ws?.close();lost();
   },15000);
   const send=message=>ws.send(JSON.stringify(message));
-  const view=active={
-    frame,shortcut,warn,touchMode,inputSerial:0,pictures:pictureCache(k),output,engine,
+  const view=slot.view={
+    slot,frame,warn,touchMode,
+    shortcut(e){if(visible()){deck.escape(e);if(active===view)shortcut(e)}},
+    select(){if(visible()&&current!==k)openTab(find(k))},
+    foreground:()=>active===view,inputSerial:0,pictures:pictureCache(k),output,engine,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
     openLink:(href,review)=>{if(view.active())openTerminalLink(href,review)},
@@ -953,7 +1080,12 @@ function openTab(t,retry=false){
     },
     connecting:()=>connecting,
     connected:()=>ready&&ws.readyState===WebSocket.OPEN,
-    active:()=>active===view&&view.connected(),
+    active:()=>current===k&&active===view&&visible()&&view.connected(),
+    promote(){
+      frame.contentWindow?.setPaneFocus?.(true);
+      if(dimensions)set('dims',dimensions.cols+' × '+dimensions.rows);
+      if(!pageActivity.hidden)batches.resume();
+    },
     beforePaint:batches.beforePaint,
     afterPaint(ms){
       batches.afterPaint(ms);
@@ -976,7 +1108,7 @@ function openTab(t,retry=false){
     },
     resumeRecovery(check){
       if(interrupted)retryNow();
-      else if(check&&view.active())ws.probe();
+      else if(check&&visible()&&view.connected())ws.probe();
     },
     pause(){
       releaseScreen();
@@ -984,21 +1116,20 @@ function openTab(t,retry=false){
       view.pauseRecovery();
       const term=frame.contentWindow;
       (term.suspendTerminal??term.closeTerminalEditor)?.();
-      frame.hidden=true;
+      slot.el.hidden=frame.hidden=true;
       batches.pause();
       expires=setTimeout(()=>{if(warm.get(k)===view)evict(k)},90000);
     },
     show(){
       clearTimeout(expires);
-      frame.hidden=false;
-      frame.contentWindow.resumeTerminal?.();
-      view.resumeRecovery(Date.now()-parkedAt>=5000);
-      showCompression();
-      view.contrast();
-      view.tools()?.sync(k);
-      set('dims',dimensions.cols+' × '+dimensions.rows);
+      slot.el.hidden=frame.hidden=false;
       frame.contentWindow.setTerminalFontSize?.(fontSize());
-      batches.resume();
+      view.contrast();
+      if(!pageActivity.hidden){
+        frame.contentWindow.resumeTerminal?.(true);
+        view.resumeRecovery(Date.now()-parkedAt>=5000);
+        batches.resume();
+      }
     },
     dispose(keepScreen=false){
       releaseScreen();
@@ -1014,24 +1145,27 @@ function openTab(t,retry=false){
       frame.remove();
     },
     message(m){
-      if(interrupted||!view.connected()&&active!==view)return;
+      if(interrupted||!view.connected()&&!visible())return;
       if(m.op==='credit'&&view.connected()){
         credit+=m.count;
         if(credit>=64*1024)flushCredit();
         else if(!creditTimer)creditTimer=setTimeout(flushCredit,4);
         return;
       }
-      if(active!==view)return;
+      if(!visible())return;
       if(m.op==='error'){failed('Ghostty 加载失败');return}
       if(m.op==='size'){
         dimensions=m;
-        set('dims',m.cols+' × '+m.rows);
+        if(active===view)set('dims',m.cols+' × '+m.rows);
         if(!ws)connect();
-        else if(view.active())send(m);
+        else if(view.connected())send(m);
+        return;
       }
-      if(!view.active()||pageActivity.hidden)return;
-      if(m.op==='draft'){view.tools()?.showDraft();return}
+      if(!view.connected()||pageActivity.hidden)return;
+      // A visible PTY may request a device reply without keyboard focus.
       if(m.op==='automatic'){send({op:'automatic',text:m.text});return}
+      if(active!==view||current!==k)return;
+      if(m.op==='draft'){view.tools()?.showDraft();return}
       if(m.op==='input'){
         releaseScreen();
         if(ws.bufferedAmount>1048576){ws.close();warn('输入积压，已停止发送，请检查终端');return}
@@ -1062,12 +1196,12 @@ function openTab(t,retry=false){
   function connect(){
     ws=socket('attach',()=>{lost();retryNow()});ws.binaryType='arraybuffer';
     ws.onopen=()=>{
-      if(active!==view||interrupted)return;
+      if(!visible()||interrupted)return;
       initial=dimensions;
       send({address:t.Address,created:t.Created,cols:initial.cols,rows:initial.rows,...output?.offer()});
     };
     ws.onmessage=e=>{
-      if((active!==view&&warm.get(k)!==view)||ws.readyState!==WebSocket.OPEN)return;
+      if((!visible()&&warm.get(k)!==view)||ws.readyState!==WebSocket.OPEN)return;
       if(!ready&&typeof e.data==='string'){
         let reply;
         try{reply=JSON.parse(e.data)}catch{return invalidOutput()}
@@ -1080,11 +1214,11 @@ function openTab(t,retry=false){
           });
           if(!framed)return invalidOutput();
         }
-        clearTimeout(pending);connecting=false;ready=true;notice('');
-        showCompression();
+        clearTimeout(pending);connecting=false;ready=true;notice(slot,'');
         if(dimensions!==initial)send(dimensions);
-        view.contrast();frame.contentWindow.enableInput();view.tools()?.sync(k);
-        if(pageActivity.hidden)view.syncActivity();else focus();
+        view.contrast();frame.contentWindow.enableInput();
+        if(active===view){showCompression();view.tools()?.sync(k)}
+        if(pageActivity.hidden)view.syncActivity();else if(active===view)focus();
         return;
       }
       if(!ready||!(e.data instanceof ArrayBuffer))return;
@@ -1096,12 +1230,13 @@ function openTab(t,retry=false){
     };
     ws.onclose=e=>lost(e.code);
   }
+  if(current===k){active=view;showCompression()}
   frame.onload=()=>{
-    if(active!==view)return;
+    if(!visible())return;
     try{if(frame.contentWindow.amberTerminal)return}catch{}
     failed('终端界面加载失败');
   };
-  frame.src=rendererURL+'#'+fontSize();get('stage').append(frame);
+  frame.src=rendererURL+'#'+fontSize();slot.body.append(frame);
 }
 
 const dialog=get('dialog'),fields=get('fields');
@@ -1192,13 +1327,14 @@ function tabContext(el,t){
 }
 function renameTab(t){
   const k=id(t);
-  modal('重命名标签 '+t.Address,'保存',()=>{
+  const target=panes.members(k).length>1?'窗格':'标签';
+  modal('重命名'+target+' '+t.Address,'保存',()=>{
     if(!find(k))throw Error('原终端已经结束');
     layout.prefs[k]={...pref(t),name:alias.value.trim()};
     persist();render();
     if(k===current)revealCurrentTab();
   });
-  const alias=field('标签名称',pref(t).name||'');
+  const alias=field(target+'名称',pref(t).name||'');
   alias.placeholder=t.Title||t.Program||t.Address;
   alias.maxLength=90;
   fields.append(node('p','仅在此浏览器显示。留空可恢复原名。','fieldHint'));
@@ -1218,7 +1354,8 @@ async function copyDirectory(path){
   try{await copyPath(path);warn('已复制目录路径')}
   catch{warn('浏览器未允许复制')}
 }
-function showTabMenu(target,anchor,point){
+function showTabMenu(target,anchor,point,section='main'){
+  if(!target)return;
   const k=id(target),t=find(k);
   if(!t){warn('原终端已经结束');return}
   menuKey=k;
@@ -1238,13 +1375,13 @@ function showTabMenu(target,anchor,point){
       tabMenu.style.setProperty('--menu-y',Math.max(upper+8,Math.min(top,bottom-h-8))+'px');
     }
     commands.scrollTop=0;
-    commands.querySelector('button').focus({preventScroll:true});
+    commands.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
   }
   function action(key,text,symbol,fn,hint=''){
     const b=btn(text,()=>{
       const live=find(k);
       if(!live){tabMenu.close();warn('原终端已经结束');return}
-      if(key!=='move')tabMenu.close();
+      if(!['move','split','members'].includes(key))tabMenu.close();
       fn(live);
     },symbol);
     b.dataset.action=key;
@@ -1252,6 +1389,61 @@ function showTabMenu(target,anchor,point){
     if(hint)desc.append(node('small',hint,'clip'));
     b.append(desc);commands.append(b);
     return b;
+  }
+  function submenu(name,detail){
+    get('menuBack').hidden=false;
+    set('tabName',name);set('tabId',detail);
+    get('tabState').hidden=true;commands.replaceChildren();
+  }
+  function choice(other,select){
+    const key=id(other);
+    const b=action('pane',shortTitle(other,group(other)),other.Agent?'agent':'shell',()=>{
+      if(!find(key)){warn('原终端已经结束');return}
+      select(key);
+    },[other.Program,state(other.State)].filter(Boolean).join(' · '));
+    b.append(node('code',other.Address));
+    b.className='paneChoice';b.dataset.address=other.Address;
+    return b;
+  }
+  function members(){
+    const groupKeys=panes.members(k);
+    submenu('切换窗格',groupKeys.length+' 个终端');
+    for(const key of groupKeys){
+      const row=find(key);
+      if(!row)continue;
+      const b=choice(row,who=>{
+        if(!panes.members(k).includes(who)){warn('分屏已经改变');return}
+        openTab(find(who));
+      });
+      if(key===current){b.setAttribute('aria-current','true');b.append(icon('check'))}
+    }
+    position();
+  }
+  function splitPane(live){
+    const used=panes.members(k);
+    submenu('拆分终端',live.Address+' · '+shortTitle(live,group(live)));
+    const directions=node('div','','paneDirections');
+    let side;
+    const controls=[];
+    function choose(value){
+      side=value;
+      for(const b of controls)b.setAttribute('aria-pressed',String(b.dataset.side===side));
+    }
+    for(const [value,name,symbol] of [['right','向右','splitRight'],['bottom','向下','splitDown']]){
+      const b=btn(name+'分屏',()=>choose(value),symbol);
+      b.append(name);b.dataset.side=value;
+      b.disabled=!terminalPanes.canSplit(panes.root(k),k,value,deck.fits);
+      controls.push(b);directions.append(b);
+    }
+    commands.append(directions);
+    choose(controls.find(b=>!b.disabled)?.dataset.side);
+    if(side){
+      action('newPane','新建终端…','plus',row=>newTab(group(row),{key:k,side}));
+      const available=rows.filter(t=>group(t)===group(live)&&!used.includes(id(t)));
+      if(available.length)commands.append(node('div','使用已有终端','paneCommand'));
+      for(const row of available)choice(row,who=>joinPane(who,k,side));
+    }else commands.append(node('div','扩大窗口后可继续分屏','paneCommand'));
+    position();
   }
   function destinations(live){
     get('menuBack').hidden=false;
@@ -1286,14 +1478,24 @@ function showTabMenu(target,anchor,point){
     const badge=get('tabState');
     badge.hidden=false;badge.textContent=state(item.State);badge.className='badge '+item.State;
     commands.replaceChildren();
-    action('rename','重命名标签','rename',renameTab);
-    const move=action('move','移动到工作区','move',destinations);
+    const count=panes.members(k).length;
+    action('rename',count>1?'重命名窗格':'重命名标签','rename',renameTab);
+    const move=action('move',count>1?'移动此窗格到工作区':'移动到工作区','move',destinations);
     move.append(node('span',group(item),'clip destinationName'),icon('right'));
     if(item.Folder){
       const copy=action('copy','复制目录路径','copy',row=>copyDirectory(row.Folder),item.Folder);
       copy.title=item.Folder;
     }
-    if(layout.open.includes(k))action('hide','关闭标签','close',()=>closeTab(k),'程序继续运行，可从侧栏重新打开');
+    if(layout.open.includes(k)&&deck.wide()&&count<terminalPanes.max)
+      action('split','拆分终端','splitRight',splitPane).append(icon('right'));
+    if(count>1){
+      action('members','切换窗格','grid',members).append(icon('right'));
+      if(deck.wide()){
+        if(mounted.has(k))action('zoom',deck.zoomed()?'还原分屏':'最大化窗格',deck.zoomed()?'restorePane':'maximizePane',()=>deck.zoom(k));
+        action('extract','移到独立标签','extractPane',()=>extractPane(k));
+      }
+    }
+    if(layout.open.includes(k))action('hide',count>1?'关闭此窗格':'关闭标签','close',()=>closeTab(k),'程序继续运行，可从侧栏重新打开');
     else action('reopen','重新打开标签','shell',openTab);
     action('end','结束远端程序…','stop',endProgram).classList.add('danger');
     if(!tabMenu.open)tabMenu.showModal();
@@ -1304,11 +1506,16 @@ function showTabMenu(target,anchor,point){
     if(e.key==='ArrowLeft'&&!get('menuBack').hidden){e.preventDefault();list();return}
     if(!['ArrowUp','ArrowDown','Home','End'].includes(e.key))return;
     e.preventDefault();
-    const items=[...commands.children],n=items.length,i=items.indexOf(document.activeElement);
+    const items=[...commands.querySelectorAll('button:not(:disabled)')],n=items.length,i=items.indexOf(document.activeElement);
+    if(!n)return;
     const next={Home:0,End:n-1,ArrowUp:(i<1?n:i)-1,ArrowDown:(i+1)%n};
     items[next[e.key]].focus();
   };
-  list();
+  if(section==='main')list();
+  else{
+    if(!tabMenu.open)tabMenu.showModal();
+    if(section==='members')members();else splitPane(t);
+  }
 }
 get('menuDismiss').onclick=()=>tabMenu.close();
 tabMenu.onclick=e=>{if(e.target===tabMenu)tabMenu.close()};
