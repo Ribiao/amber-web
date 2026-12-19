@@ -7,10 +7,10 @@ const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),net=
 const {once}=require('node:events');
 const {chromium}=require('playwright');
 const args=process.argv.slice(2),mobile=args.includes('--mobile'),echo=args.includes('--echo');
-const packed=!args.includes('--plain'),keys=args.includes('--keys');
+const packed=!args.includes('--plain'),keys=args.includes('--keys'),scroll=args.includes('--scroll');
 const builds=args.filter(a=>!a.startsWith('--')).map(dir=>path.resolve(dir,'Contents/MacOS/AmberWeb'));
-assert.ok(builds.length===1||builds.length===2,'Pass one or two .app paths, optionally --mobile, --keys, --echo or --plain');
-assert.ok(!keys||!echo,'Use --keys for typing or --echo for output under load');
+assert.ok(builds.length===1||builds.length===2,'Pass one or two .app paths, optionally --mobile, --keys, --scroll, --echo or --plain');
+assert.ok(Number(keys)+Number(echo)+Number(scroll)<=1,'Choose one of --keys, --scroll or --echo');
 for(const file of builds)fs.accessSync(file,fs.constants.X_OK);
 const rounds=Number(process.env.AMBER_ROUNDS||5);
 assert.ok(Number.isInteger(rounds)&&rounds>0);
@@ -70,7 +70,7 @@ async function typing(p,build){
   await p.evaluate(()=>{
     if(active.touchMode)active.showKeyboard();else active.focus();
     const f=active.frame.contentWindow,t=f.traceTerm,r=t.renderer;
-    const receive=f.receive,render=r.render,cell=r.renderCellText,trace=window.trace=[];
+    const receive=f.receive,render=r.render,fill=r.ctx.fillText,trace=window.trace=[];
     let returned=0,drawn=0;
     f.addEventListener('keydown',e=>trace.push({start:performance.now(),key:e.key.charCodeAt(0)}),true);
     f.receive=function(bytes,...args){
@@ -82,9 +82,10 @@ async function typing(p,build){
       }
       return receive.call(this,bytes,...args);
     };
-    r.renderCellText=function(c){
-      for(let i=drawn;i<returned;i++)if(trace[i].key===c.codepoint)trace[i].glyph=true;
-      return cell.apply(this,arguments);
+    // Observe actual canvas writes, whether painted in runs or individually.
+    r.ctx.fillText=function(text){
+      for(let i=drawn;i<returned;i++)if(text.includes(String.fromCharCode(trace[i].key)))trace[i].glyph=true;
+      return fill.apply(this,arguments);
     };
     r.render=function(){
       const result=render.apply(this,arguments),end=performance.now();
@@ -107,6 +108,34 @@ async function typing(p,build){
       interval:previous===undefined?null:start-previous});
     previous=start;
   }
+}
+
+// Exercise the DOM wheel path on the same populated history. Separate
+// frame wait from paint work and verify every commanded scroll distance.
+async function scrolling(p,build){
+  const result=await p.evaluate(async()=>{
+    const f=active.frame.contentWindow,t=f.traceTerm,canvas=t.renderer.getCanvas();
+    const raf=()=>new Promise(resolve=>f.requestAnimationFrame(resolve));
+    const marker=f.amberTerminal.beforePaint,rows=[];
+    let paint;
+    f.amberTerminal.beforePaint=()=>{paint=performance.now();marker()};
+    await raf();
+    for(let i=0;i<120;i++){
+      const n=i<60?-3:3;
+      const offset=t.getViewportY();
+      paint=null;
+      const start=performance.now();
+      canvas.dispatchEvent(new f.WheelEvent('wheel',{bubbles:true,cancelable:true,deltaMode:1,deltaY:n}));
+      const dispatch=performance.now()-start;
+      await raf();
+      const end=performance.now();
+      if(paint===null||t.getViewportY()!==offset-n)throw Error('missing wheel paint or incorrect scroll position at '+i);
+      rows.push({total:end-start,dispatch,draw:end-paint});
+    }
+    f.amberTerminal.beforePaint=marker;
+    return rows;
+  });
+  for(const item of result)samples.push({...item,build});
 }
 
 // Observe the real Ghostty renderer in the private test page only.
@@ -133,15 +162,17 @@ async function check(browser,url,build){
     assert.deepEqual(errors,[]);assert.equal(attaches,1);
   }
   for(const [key,raw] of Object.entries(data)){
+    if(scroll&&key!=='L')continue;
     const expected=echo?Buffer.concat([raw,Buffer.from('!')]):raw;
     const result=await p.evaluate(async({n,key,echo})=>{
       const f=active.frame.contentWindow,term=f.traceTerm;
       const receive=f.receive,dispatch=active.message,render=term.renderer.render;
       const bytes=new Uint8Array(n),costs=[],draws=[];
       const time=()=>performance.now();
-      let pos=0,credit=0,done,watchdog,pressed;
+      let pos=0,credit=0,painted=false,done,watchdog,pressed;
       const finished=new Promise((resolve,reject)=>{
-        done=resolve;watchdog=setTimeout(()=>reject(Error('missing credit '+credit+'/'+n)),15000);
+        done=()=>{if(credit>=n&&painted)resolve(time())};
+        watchdog=setTimeout(()=>reject(Error('missing credit or final draw '+credit+'/'+n)),15000);
       });
       await new Promise(requestAnimationFrame);
       const start=time();
@@ -150,12 +181,16 @@ async function check(browser,url,build){
         const at=time();receive(b,fast);costs.push(time()-at);
       };
       term.renderer.render=function(...args){
+        const result=render.apply(this,args);
         if(pos)draws.push(time()-start);
-        return render.apply(this,args);
+        // Credit can precede a frame. Always measure through the draw
+        // containing the last byte, on both sides of the comparison.
+        if(pos===n){painted=true;done()}
+        return result;
       };
       active.message=m=>{
         dispatch(m);
-        if(m.op==='credit'&&(credit+=m.count)>=n)done(time());
+        if(m.op==='credit'){credit+=m.count;done()}
       };
       active.typeText(key);
       if(echo)setTimeout(()=>{pressed=time();active.typeText('!')},75);
@@ -164,16 +199,19 @@ async function check(browser,url,build){
       f.receive=receive;active.message=dispatch;term.renderer.render=render;
       const canvas=term.renderer.getCanvas();
       const image=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+      const gaps=draws.slice(1).map((d,i)=>d-draws[i]).sort((a,b)=>a-b);
       const sha=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b))).map(n=>n.toString(16).padStart(2,'0')).join('');
       return {pos,credit,out:await sha(bytes),image:await sha(image),ms:end-start,MiBs:n/1048.576/(end-start),
-        firstDraw:draws[0],draws:draws.length,batches:costs.length,write95:costs.sort((a,b)=>a-b)[Math.floor(.95*costs.length)],
+        firstDraw:draws[0],draws:draws.length,gap95:gaps[Math.floor(.95*gaps.length)]||0,
+        batches:costs.length,write95:costs.sort((a,b)=>a-b)[Math.floor(.95*costs.length)],
         ...(echo?{echoMs:end-pressed}:{})};
     },{key,n:expected.length,echo});
     assert.deepEqual(errors,[]);assert.equal(attaches,1);
     assert.equal(result.out,hash(expected));assert.equal(result.credit,expected.length);assert.equal(result.pos,expected.length);
     assert.ok(result.draws>0);
     pixels[key]??=result.image;assert.equal(result.image,pixels[key],'final pixels differ');
-    samples.push({...result,build,key});
+    if(scroll)await scrolling(p,build);
+    else samples.push({...result,build,key});
   }
   await p.close();
 }
@@ -195,11 +233,11 @@ async function check(browser,url,build){
       if(i%2)order.reverse();
       for(const j of order)await check(browser,urls[j],j);
     }
-    if(keys){
-      console.log('keydown to matching PTY glyph drawn, in ms [p50, p95, p99, max]',{mobile,packed,pace,hold});
+    if(keys||scroll){
+      console.log(scroll?'DOM wheel through frame, in ms [p50, p95, p99, max]':'keydown to matching PTY glyph drawn, in ms [p50, p95, p99, max]',{mobile,packed,pace,hold});
       for(const [build,file] of builds.entries()){
         const group=samples.filter(s=>s.build===build),result={count:group.length};
-        for(const metric of ['total','reply','draw','interval']){
+        for(const metric of scroll?['total','dispatch','draw']:['total','reply','draw','interval']){
           const values=group.map(s=>s[metric]).filter(Number.isFinite).sort((a,b)=>a-b);
           result[metric]=[.5,.95,.99,1].map(q=>+values[Math.ceil(q*values.length)-1].toFixed(2));
         }
@@ -211,7 +249,7 @@ async function check(browser,url,build){
     for(const [build,file] of builds.entries())for(const key of Object.keys(data)){
       const group=samples.filter(s=>s.build===build&&s.key===key);
       const result={};
-      for(const metric of ['pos','ms','MiBs','firstDraw','draws','batches','write95',...(echo?['echoMs']:[])]){
+      for(const metric of ['pos','ms','MiBs','firstDraw','draws','gap95','batches','write95',...(echo?['echoMs']:[])]){
         const v=group.map(s=>s[metric]).sort((a,b)=>a-b);
         result[metric]=+((v[Math.floor((v.length-1)/2)]+v[Math.floor(v.length/2)])/2).toFixed(2);
       }

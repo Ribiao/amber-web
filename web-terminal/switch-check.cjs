@@ -28,27 +28,34 @@ assert.ok(Number.isInteger(port) && port > 1024 && port <= 65535 && ![1469, 7823
     await page.goto('http://127.0.0.1:'+port+'/'+(zstd?'?zstd=1':''));
     await page.waitForFunction(() => rows?.length === 4 && rows.every(t => t.Program === 'cat'));
     let firstBytes;
-    const times = [];
-    // The fourth tab evicts the oldest renderer. Every iteration below
-    // creates a new frame and attachment, even with the warm-tab pool.
-    for (let i=0; i<10; i++) {
-      const ms = await page.evaluate(async address => {
+    const baseline=process.argv.includes('--baseline');
+    const times = [], cold = [];
+    let connects=0;
+    page.on('websocket',ws=>{if(ws.url().endsWith('/attach'))connects++});
+    // Two full rotations after warmup, followed by forced cache misses.
+    // Both paths must reuse the renderer's immutable HTTP assets.
+    for (let i=0; i<16; i++) {
+      const ms = await page.evaluate(async ({address,force}) => {
         const start = performance.now();
         const t = rows.find(t => t.Address === address);
-        if (!t || warm.has(id(t))) throw Error('Expected a cold HC renderer');
+        if (!t) throw Error('Expected a test terminal');
+        if (force) evict(id(t));
         openTab(t);
         while (!active?.active() && performance.now()-start < 8000)
           await new Promise(resolve => requestAnimationFrame(resolve));
         if (!active?.active() || current !== id(t)) throw Error(get('notice').textContent);
         return Math.round(performance.now()-start);
-      }, 't'+(i%4+1));
+      }, {address:'t'+(i%4+1),force:i>=12});
       if(zstd)await page.waitForFunction(()=>active?.output?.active());
       await page.waitForTimeout(120);
-      if (i) times.push(ms);
-      else firstBytes = bytes;
+      if (i===0)firstBytes=bytes;
+      if (i>=12)cold.push(ms);
+      else if(i>=4)times.push(ms);
+      if (!baseline&&i===11)assert.equal(connects,4,'switching back must reuse the original attachment');
     }
-    console.log({firstBytes, repeatBytes:bytes-firstBytes, times, medianMs:[...times].sort((a,b)=>a-b)[4]});
+    const sorted=[...times].sort((a,b)=>a-b);
+    console.log({firstBytes,repeatBytes:bytes-firstBytes,times,medianMs:(sorted[3]+sorted[4])/2,cold,connects});
     assert.ok(firstBytes>0);
-    if (!process.argv.includes('--baseline')) assert.equal(bytes,firstBytes);
+    if (!baseline){assert.equal(bytes,firstBytes);assert.equal(connects,8)}
   } finally {await browser.close()}
 })();

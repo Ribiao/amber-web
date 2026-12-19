@@ -63,8 +63,8 @@ func (out *terminalOutput) raw(data []byte) []byte {
 	return out.buffer.Bytes()
 }
 
-// pack returns a view valid until the next call. One nonempty HC slice
-// becomes one immediate WebSocket message. Only the compressed slices enter
+// pack returns a view valid until the next call. One nonempty output chunk
+// becomes one immediate WebSocket message. Only the compressed chunks enter
 // zstd history. No timer, batch threshold, or encoder goroutine delays them.
 func (out *terminalOutput) pack(data []byte) []byte {
 	if out == nil || len(data) == 0 {

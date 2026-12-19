@@ -61,7 +61,7 @@ function createUpdatePanel({reread,canRefresh}){
   }
   function later(delay){
     clearTimeout(timer);
-    if(visible&&!document.hidden)timer=setTimeout(()=>request('status'),delay);
+    if(visible&&!pageActivity.hidden)timer=setTimeout(()=>request('status'),delay);
   }
   async function request(op,body={}){
     if(!visible||controller)return;
@@ -134,15 +134,15 @@ function createUpdatePanel({reread,canRefresh}){
     controller?.abort();controller=null;
     dismiss();
   }
-  document.addEventListener('visibilitychange',()=>{
+  pageActivity.addEventListener('change',()=>{
     if(!visible)return;
-    if(document.hidden)stop();
+    if(pageActivity.hidden)stop();
     else request('status');
   });
   // Re-read server state when the workspace reconnects (e.g. an upgrade
   // initiated by a phone). Idle About panels need no background polling.
   function connected(){
-    if(visible&&get('preferences').open&&!document.hidden&&!controller){
+    if(visible&&get('preferences').open&&!pageActivity.hidden&&!controller){
       dismiss();
       request('status');
     }
@@ -160,7 +160,7 @@ function createUpdatePanel({reread,canRefresh}){
     open(){
       if(visible)return;
       visible=true;
-      if(!document.hidden)request('status');
+      if(!pageActivity.hidden)request('status');
     },
     close(){
       if(!visible)return;

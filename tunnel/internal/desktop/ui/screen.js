@@ -48,6 +48,98 @@ function installCodexContrast(renderer) {
   };
 }
 
+// Preserve Ghostty's two passes (all backgrounds before any ink). Combine
+// consecutive fills and plain ASCII runs only on an exact cell grid. Leave
+// selection, hover and image layers to the existing painters.
+function installTextRuns(renderer) {
+  const ctx = renderer?.ctx;
+  if (!ctx || !('letterSpacing' in ctx) || !('fontKerning' in ctx) ||
+      !renderer.renderLine || !renderer.renderCellText || !renderer.renderCellBackground ||
+      !renderer.rgbToCSS || !renderer.metrics || !renderer.theme) return;
+  const line = renderer.renderLine.bind(renderer);
+  let size, family, font, width, spacing, enabled;
+  function measure() {
+    size = renderer.fontSize;
+    family = renderer.fontFamily;
+    font = size + 'px ' + family;
+    width = renderer.metrics.width;
+    ctx.save();
+    try {
+      ctx.font = font;
+      ctx.fontKerning = 'none';
+      ctx.letterSpacing = '0px';
+      spacing = (width - ctx.measureText('M').width) + 'px';
+      ctx.letterSpacing = spacing;
+      // Some engines accept the property but ignore/round the spacing.
+      // Check narrow and wide characters separately to reject fallback
+      // proportional fonts. Cap the length of a run to bound any drift.
+      return ['i'.repeat(64), 'W'.repeat(64), '0f!=><| +-'.repeat(6)].every(s =>
+        Math.abs(ctx.measureText(s).width - s.length * width) < .05);
+    } catch { return false; }
+    finally { ctx.restore(); }
+  }
+  const plain = c => c.width === 1 && !c.flags && !c.grapheme_len && !c.hyperlink_id &&
+    c.codepoint >= 32 && c.codepoint < 127;
+  renderer.renderLine = (row, y, cols) => {
+    if (width !== renderer.metrics.width || size !== renderer.fontSize || family !== renderer.fontFamily)
+      enabled = measure();
+    if (!enabled || renderer.currentSelectionCoords || renderer.hoveredHyperlinkId ||
+        renderer.hoveredLinkRange) return line(row, y, cols);
+    const { height, baseline } = renderer.metrics;
+    const top = y * height;
+    ctx.fillStyle = renderer.theme.background;
+    ctx.fillRect(0, top, cols * width, height);
+    for (let col = 0; col < row.length;) {
+      const cell = row[col++];
+      if (!cell.width) continue;
+      if (cell.width !== 1 || cell.flags & 16) { // INVERSE uses the foreground
+        renderer.renderCellBackground(cell, col - 1, y);
+        continue;
+      }
+      const { bg_r:r, bg_g:g, bg_b:b } = cell;
+      if (!(r | g | b)) continue;
+      const start = col - 1;
+      while (col < row.length) {
+        const c = row[col];
+        if (c.width !== 1 || c.flags & 16 || c.bg_r !== r || c.bg_g !== g || c.bg_b !== b) break;
+        col++;
+      }
+      ctx.fillStyle = renderer.rgbToCSS(r, g, b);
+      ctx.fillRect(start * width, top, (col - start) * width, height);
+    }
+    for (let col = 0; col < row.length;) {
+      const cell = row[col++];
+      if (!cell.width) continue;
+      const start = col - 1;
+      if (!plain(cell)) {
+        renderer.renderCellText(cell, start, y);
+        continue;
+      }
+      if (cell.codepoint === 32) continue;
+      const end = Math.min(row.length, start + 64);
+      while (col < end) {
+        const c = row[col];
+        if (!plain(c) || c.fg_r !== cell.fg_r || c.fg_g !== cell.fg_g || c.fg_b !== cell.fg_b) break;
+        col++;
+      }
+      if (col - start < 4) {
+        for (let x = start; x < col; x++) renderer.renderCellText(row[x], x, y);
+        continue;
+      }
+      let text = '';
+      for (let x = start; x < col; x++) text += String.fromCharCode(row[x].codepoint);
+      ctx.save();
+      try {
+        ctx.font = font;
+        ctx.fontKerning = 'none';
+        ctx.letterSpacing = spacing;
+        ctx.fillStyle = renderer.rgbToCSS(cell.fg_r, cell.fg_g, cell.fg_b);
+        ctx.fillText(text, start * width, top + baseline);
+      } finally { ctx.restore(); }
+    }
+  };
+}
+
 function installFrameCache(term, renderer, gutter) {
   // In the pinned build getLine(y) decodes the *entire* WASM viewport
   // and clones a row. Borrow one cell pool for this synchronous paint.
@@ -789,6 +881,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     // Compose negative z layers below glyphs and above or below cell fills.
     // Install before the contrast and dirty-row adapters, so both still apply.
     let graphics;
+    installTextRuns(renderer);
     if (renderer?.renderLine && renderer?.renderCellBackground) {
       const line = renderer.renderLine.bind(renderer);
       renderer.renderLine = (row,y,cols) => {
@@ -913,6 +1006,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     // If a future build lacks these hooks, leave its own scheduler running.
     let cursorVisible = true;
     let paint = null, writing = false, positionIME;
+    let parked = false, missedPaint = false;
     // DEC synchronized updates may span many HC packets and animation
     // frames. Ghostty parses the mode, so split escapes and text that merely
     // looks like an escape need no second parser. Only hold presentation:
@@ -1001,7 +1095,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (ready && !stopped) post({op:'automatic', text});
     });
     const writeOutput = graphics ? graphics.write : term.write.bind(term);
-    let lastEcho = -Infinity, echoTimer = null;
+    let lastEcho = -Infinity, echoTimer = null, echoGap = 4;
     function cancelEcho() {
       if (echoTimer !== null) clearTimeout(echoTimer);
       echoTimer = null;
@@ -1012,6 +1106,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       paint = null;
       cancelEcho();
       if (stopped || waitForCommit()) return;
+      const started = performance.now();
       const offset = term.getViewportY();
       const redrawLayers = graphics?.prepare(offset);
       let reused = false;
@@ -1030,9 +1125,16 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       cursorVisible = visible;
       repaint = false;
       paintedOffset = Number.isInteger(offset) ? offset : 0;
+      const cost = performance.now() - started;
+      // A cheap glyph need not wait behind a 4 ms timer (which can be
+      // deferred by a stream of key events). Still coalesce fragments and
+      // leave room for other tasks when canvas work becomes expensive.
+      echoGap = Math.max(1, Math.min(4, cost * 2));
+      window.amberTerminal.afterPaint?.(cost);
     }
     function drawFrame() {
       if (stopped) return;
+      if (parked || document.hidden) { paint = null; missedPaint = true; return; }
       // Keep the paint token set while receive() drains a short tail.
       window.amberTerminal.beforePaint?.();
       draw();
@@ -1041,6 +1143,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       clearLinkHint?.();
       if (scrollOnly !== true) paintedOffset = 0;
       if (!onDemand || stopped || paint !== null) return;
+      if (parked || document.hidden) { missedPaint = true; return; }
+      missedPaint = false;
       paint = requestAnimationFrame(drawFrame);
     }
     function drawEcho(trailing = false) {
@@ -1049,7 +1153,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       // Several replies to one key may land together. Whichever runs
       // first (the frame or the short trailing timer) cancels the other.
       const now = performance.now();
-      const remaining = 4 - (now - lastEcho);
+      const remaining = echoGap - (now - lastEcho);
       if (!trailing && remaining > 0) {
         if (echoTimer === null) echoTimer = setTimeout(() => {
           echoTimer = null;
@@ -1064,14 +1168,21 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     if (onDemand) {
       cancelAnimationFrame(term.animationFrameId);
       term.onSelectionChange(invalidate);
+      // Ghostty's selection helper requests a render on clear without
+      // emitting onSelectionChange. Its built-in loop would notice the
+      // dirty rows. Under on-demand painting we must wake the painter.
+      const selection = term.selectionManager;
+      if (typeof selection?.requestRender === 'function') {
+        const request = selection.requestRender.bind(selection);
+        selection.requestRender = (...args) => { request(...args); invalidate(); };
+      }
       renderer?.getCanvas?.()?.addEventListener('contextrestored', () => {
         if (stopped) return;
         renderer.resize(term.cols, term.rows);
-        renderer.render(term.wasmTerm, true, term.getViewportY(), term, term.scrollbarOpacity);
+        repaint = true;
         invalidate();
       });
       window.addEventListener('focus', invalidate);
-      document.addEventListener('visibilitychange', invalidate);
       invalidate();
     }
 
@@ -1134,15 +1245,20 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     window.receive = (encoded, echo = false) => {
       if (stopped) return;
       try {
+        // Make a local-realm view for Ghostty's instanceof checks. The
+        // parser consumes it synchronously. Kitty copies incomplete APCs.
         const bytes = typeof encoded === 'string'
           ? Uint8Array.from(atob(encoded), c => c.charCodeAt(0))
-          : new Uint8Array(encoded);
+          : ArrayBuffer.isView(encoded)
+            ? new Uint8Array(encoded.buffer, encoded.byteOffset, encoded.byteLength)
+            : new Uint8Array(encoded);
+        const count = bytes.length;
         const offset = term.getViewportY();
         const history = offset > 0 ? term.getScrollbackLength() : 0;
         invalidate();
-        // Ghostty parses synchronously, resets the viewport to live, then
-        // signals completion on the next frame. Restore the anchor before
-        // paint, never in the callback where it could override a new gesture.
+        // Ghostty parses synchronously and resets the viewport to live.
+        // Restore the anchor before paint, never in the callback where it
+        // could override a new gesture.
         writing = true;
         writeOutput(bytes, () => {
           if (stopped) return;
@@ -1151,7 +1267,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
             bracketed = mode;
             post({op: 'pasteMode', enabled: mode});
           }
-          post({op: 'credit', count: bytes.length});
+          post({op: 'credit', count});
         });
         if (offset > 0 && !alternate()) {
           const added = term.getScrollbackLength() - history;
@@ -1160,8 +1276,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         writing = false;
         panel.mouseState();
         if (offset > 0 || !latest.hidden) indicator();
-        // Never draw speculative input or advance HC credit here. Only
-        // genuine, already parsed, foreground output is eligible.
+        // Paint only actual foreground output. The parser callback owns
+        // credit even if the echo can be drawn immediately.
         if (echo === true && !offset && bytes.length <= 4096) drawEcho();
         else cancelEcho();
       } catch (_) {
@@ -1581,6 +1697,12 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     };
     // Let the desktop host retain Ghostty's mouse selection and focus the IME
     // directly. The Android bridge has no desktop hooks.
+    // Read backing dimensions, not layout. The host asks only on tab switches.
+    window.terminalBytes = () => {
+      const canvas = renderer?.getCanvas?.();
+      const heap = term.wasmTerm?.memory?.buffer.byteLength || (8 << 20);
+      return heap + (canvas ? 8 * canvas.width * canvas.height : 0) + (graphics?.retainedBytes?.() || 0);
+    };
     positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);
     function suspend() {
       clearLinkHint?.();
@@ -1590,13 +1712,34 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       panel.reset();
       closeEditor();
     }
-    window.suspendTerminal = suspend;
+    function pausePainting() {
+      if (paint !== null) {
+        cancelAnimationFrame(paint);
+        paint = null;
+        missedPaint = true;
+      }
+      suspend();
+    }
+    function resumePainting() {
+      if (parked || document.hidden) return;
+      if (missedPaint) invalidate();
+      panel.resume();
+    }
+    // A hidden iframe still receives the parent page's visibility events.
+    // Leave cached tabs dormant until the user actually selects them.
+    window.suspendTerminal = () => { parked = true; pausePainting(); };
+    window.resumeTerminal = (remeasure = false) => {
+      parked = false;
+      resumePainting();
+      // A host pause can span a rotation without a new ResizeObserver event.
+      if (remeasure) resize();
+    };
     window.addEventListener('blur', suspend);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); else panel.resume(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) pausePainting(); else resumePainting(); });
     window.jumpToLive = bottom;
     let previous = '';
     function resize() {
-      if (stopped || el.clientWidth < 40 || el.clientHeight < 24) return;
+      if (stopped || parked || el.clientWidth < 40 || el.clientHeight < 24) return;
       panel.position();
       // Avoid losing the final IME animation step to FitAddon's cooldown.
       const size = fit.proposeDimensions();

@@ -87,6 +87,8 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
       if(!await page.evaluate(()=>touchMode)){
         await page.click('#overview');
         await page.locator('#tabs .tab button').first().click();
+        await page.waitForFunction(()=>active?.active());
+        assert.equal(attempts,2,'returning from the workspace must reuse the attachment');
       }
       await page.waitForFunction(() => active?.active());
     }

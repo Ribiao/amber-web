@@ -80,6 +80,22 @@ function save(name,value){try{localStorage.setItem('amber.'+name,JSON.stringify(
 // Drop credentials stored by releases before direct NetBird access.
 if(location.hash)history.replaceState(null,'','/');
 try{localStorage.removeItem('amber.access')}catch{}
+// Android can pause a WebView while the document still reports visible.
+// Both sources must agree before waking the active view. The host writes
+// data-amber-active before dispatching amber:active. Read it only on transitions.
+const pageActivity=new EventTarget();
+function pageHidden(){
+  return document.hidden||document.documentElement.dataset.amberActive==='false';
+}
+pageActivity.hidden=pageHidden();
+function syncActivity(){
+  const hidden=pageHidden();
+  if(hidden===pageActivity.hidden)return;
+  pageActivity.hidden=hidden;
+  pageActivity.dispatchEvent(new Event('change'));
+}
+document.addEventListener('visibilitychange',syncActivity);
+window.addEventListener('amber:active',syncActivity);
 // Trackpad pinch zoom pans a smaller visual viewport inside a desktop
 // window. Keep the split view, terminal and controls in that same rectangle.
 let zoomWidth=0;
@@ -91,7 +107,7 @@ function bindViewport(){
   let frame=0,previous=0,overlayHeight=0;
   function measure(){
     frame=0;
-    if(document.hidden||root.hasAttribute('data-amber-active'))return;
+    if(pageActivity.hidden||root.hasAttribute('data-amber-active'))return;
     const zoomed=!touchMode&&viewport?.scale>1&&viewport.width>0&&viewport.height>0;
     const visible=viewport&&(zoomed||viewport.scale===1)&&viewport.height>0?viewport.height:window.innerHeight;
     if(zoomed||zoomWidth){
@@ -126,14 +142,14 @@ function bindViewport(){
     }
   }
   function schedule(){
-    if(!frame&&!document.hidden&&!root.hasAttribute('data-amber-active'))frame=requestAnimationFrame(measure);
+    if(!frame&&!pageActivity.hidden&&!root.hasAttribute('data-amber-active'))frame=requestAnimationFrame(measure);
   }
   measure();
   viewport?.addEventListener('resize',schedule);
   if(!touchMode)viewport?.addEventListener('scroll',schedule);
   window.addEventListener('resize',schedule);
   window.addEventListener('pageshow',schedule);
-  document.addEventListener('visibilitychange',schedule);
+  pageActivity.addEventListener('change',schedule);
   document.addEventListener('close',schedule,true);
 }
 set('machine',location.hostname);
@@ -176,13 +192,28 @@ function pictureCache(k){
 let pendingRefresh=false;
 let restore='';
 try{
-  // Only a reload of this workbench may reattach. Opening a link/new window
-  // must never resize somebody else's session.
-  if(performance.getEntriesByType('navigation')[0]?.type==='reload')restore=sessionStorage.getItem('amber.current');
+  // A history entry identifies its own view, even when the browser had to
+  // discard the document. A new window may inherit sessionStorage but must
+  // never resize a terminal simply because somebody opened a link.
+  const navigation=performance.getEntriesByType('navigation')[0]?.type;
+  if(navigation==='back_forward')restore=history.state?.amberView||'';
+  else if(navigation==='reload'||document.wasDiscarded)
+    restore=history.state?.amberView??sessionStorage.getItem('amber.current');
 }catch{}
-function remember(k){try{sessionStorage.setItem('amber.current',k||'')}catch{}}
+function remember(k){
+  const key=k||'';
+  try{sessionStorage.setItem('amber.current',key)}catch{}
+  try{
+    if(history.state?.amberView!==key)history.replaceState({...history.state,amberView:key},'');
+  }catch{}
+}
 let rows=[],current=null,active=null,loaded=false,events,refreshing,refreshAgain=false;
-let reconnect,refreshTimer,eventTimer,noticeTimer,retries=0,eventDelay=600,leaving=false;
+let refreshTimer,eventTimer,noticeTimer,retries=0,eventDelay=600,leaving=false;
+let resumeChecks=false,hiddenSince=pageActivity.hidden?Date.now():0;
+const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
+// An OS offline report is only a reason to defer automatic retries after
+// failure. It must never close a working LAN connection or block a user.
+let offline=!localHost&&navigator.onLine===false;
 const persist=()=>save('layout',layout);
 const id=t=>t.Address+'#'+t.Created;
 const find=k=>rows.find(t=>id(t)===k);
@@ -229,7 +260,7 @@ function notice(text,actions=false){
   back.append('工作区');
   box.append(retry,back);
 }
-function focus(){if(active?.active()&&!document.querySelector('dialog[open]')&&get('compose').hidden)active.focus?.()}
+function focus(){if(!pageActivity.hidden&&active?.active()&&!document.querySelector('dialog[open]')&&get('compose').hidden)active.focus?.()}
 // Wide desktop windows have a persistent split view. The same navigation
 // tree becomes a modal drawer only on touch devices and compact screens.
 const drawer=get('drawer'),navigation=get('navigation');
@@ -614,6 +645,10 @@ async function api(data) {
     throw Error('请检查 NetBird 连接和设备权限');
   }
   if(!res.ok)throw Error(await res.text());
+  if(data.op==='list'){
+    resumeChecks=res.headers.get('Amber-Resume')==='1';
+    reachedHost();
+  }
   return res.json();
 }
 async function refresh(){
@@ -627,36 +662,99 @@ async function refresh(){
       const changed=!loaded||JSON.stringify(rows)!==JSON.stringify(next);
       rows=next;
       if(changed)for(const [id,item] of pictureStore)if(!find(item.k))pictureStore.delete(id);
-      if(!loaded){loaded=true;watch()}
+      loaded=true;
+      if(!events)watch();
       for(const k of warm.keys())if(!find(k))evict(k);
       if(current&&!find(current)){home();warn('原终端已经结束')}
       syncTabs();
       status('已连接','ok');if(changed)redrawList();
-      if(restore){
+      if(restore&&pageActivity.hidden)pendingRefresh=true;
+      else if(restore){
         const tab=find(restore);restore='';
         if(tab&&!current)openTab(tab);
         else if(!tab)remember(null);
       }
     }catch(e){
       status('HC 未连接','error');warn(e.message);redrawList();
-      if(!events&&!leaving){clearTimeout(refreshTimer);refreshTimer=setTimeout(()=>{refreshTimer=null;refresh()},4000)}
+      if(!events&&!leaving){clearTimeout(refreshTimer);refreshTimer=null;queueRefresh(4000)}
     }
   })();
   await refreshing;refreshing=null;
   if(refreshAgain){refreshAgain=false;queueRefresh()}
 }
-function queueRefresh(){
-  if(document.hidden){pendingRefresh=true;return}
+function queueRefresh(delay=450){
+  if(pageActivity.hidden||offline){pendingRefresh=true;return}
   if(refreshTimer||leaving)return;
   refreshTimer=setTimeout(()=>{
     refreshTimer=null;
-    if(document.hidden)pendingRefresh=true;else refresh();
-  },450);
+    if(pageActivity.hidden||offline)pendingRefresh=true;else refresh();
+  },delay);
 }
-document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&pendingRefresh){pendingRefresh=false;queueRefresh()}
+function reachedHost(){
+  // A successful private-network request outweighs an OS offline hint.
+  if(offline){offline=false;queueMicrotask(()=>resumeNetwork(false))}
+}
+function canWatch(){
+  return !leaving&&!offline&&loaded&&(!pageActivity.hidden||
+    layout.notify&&window.Notification?.permission==='granted');
+}
+function pauseNetwork(){
+  if(refreshTimer){clearTimeout(refreshTimer);refreshTimer=null;pendingRefresh=true}
+  if(!canWatch())clearTimeout(eventTimer);
+  events?.cancelProbe();
+  active?.pauseRecovery();
+}
+function resumeNetwork(check){
+  if(offline||leaving)return;
+  if(!events)watch();
+  if(pageActivity.hidden)return;
+  // Probe only on a real return, never on a periodic idle timer. Online
+  // and visibilitychange can arrive together, both paths are idempotent.
+  if(check)events?.probe();
+  if(pendingRefresh){
+    pendingRefresh=false;
+    if(!loaded)refresh();else queueRefresh();
+  }
+  active?.resumeRecovery(check);
+}
+pageActivity.addEventListener('change',()=>{
+  if(pageActivity.hidden){
+    hiddenSince=Date.now();
+    pauseNetwork();
+  }else{
+    const check=hiddenSince&&Date.now()-hiddenSince>=5000;
+    hiddenSince=0;
+    resumeNetwork(check);
+  }
+  active?.syncActivity();
 });
-function socket(path){return new WebSocket('ws://'+location.host+'/'+path)}
+window.addEventListener('offline',()=>{if(!localHost){offline=true;pauseNetwork()}});
+window.addEventListener('online',()=>{offline=false;resumeNetwork(true)});
+
+// A half-open TCP connection may still look OPEN to the browser. Probe
+// only the foreground sockets. Any incoming traffic proves liveness.
+function socket(path,stale){
+  const ws=new WebSocket('ws://'+location.host+'/'+path);
+  let timer;
+  ws.cancelProbe=()=>{clearTimeout(timer);timer=null};
+  ws.addEventListener('close',ws.cancelProbe);
+  ws.addEventListener('message',e=>{
+    if(offline)reachedHost();
+    if(timer)ws.cancelProbe();
+    if(e.data==='"alive"')e.stopImmediatePropagation();
+  });
+  ws.probe=()=>{
+    if(!resumeChecks||timer||pageActivity.hidden||ws.readyState!==WebSocket.OPEN)return;
+    ws.send(JSON.stringify({op:'probe'}));
+    timer=setTimeout(()=>{
+      timer=null;
+      if(pageActivity.hidden||leaving||ws.readyState!==WebSocket.OPEN)return;
+      ws.close(4000,'resume timeout');
+      stale(ws);
+    },5000);
+  };
+  return ws;
+}
 const notificationLabels={done:'任务完成',blocked:'等待处理',error:'任务出错',finished:'终端已结束'};
 function notifyTask(address,kind){
   if(kind==='refresh'||kind==='ready'||!layout.notify||layout.alertTypes?.[kind]===false||
@@ -669,8 +767,11 @@ function notifyTask(address,kind){
   }catch{ /* An unavailable notification must not interrupt the state stream. */ }
 }
 function watch() {
-  if(leaving||!loaded)return;
-  const ws=events=socket('events');
+  if(events||!canWatch())return;
+  clearTimeout(eventTimer);
+  const ws=events=socket('events',lost=>{
+    if(events===lost){events=null;watch()}
+  });
   ws.onopen=()=>{if(ws===events)window.amberSettings?.connected?.()};
   ws.onmessage=e=>{
     if(ws!==events)return;
@@ -682,12 +783,28 @@ function watch() {
   ws.onclose=()=>{
     if(events!==ws||leaving||!loaded)return;
     events=null;status('正在恢复状态同步','blocked');
+    if(!canWatch())return;
     eventTimer=setTimeout(watch,eventDelay);eventDelay=Math.min(20000,eventDelay*2);
   };
 }
 
-// Park at most two recently used attachments. A parked view has no focus,
-// no drawing and no input. HC flow control bounds any unread backlog.
+// Limit both the number of idle HC attachments and their estimated size.
+// The heap, two canvas buffers and Kitty images vary with the session. Add
+// headroom for the decoder, the bounded HC backlog and frame overhead.
+function trimWarm(){
+  const MiB=1024*1024;
+  const memory=navigator.deviceMemory||(navigator.hardwareConcurrency<=2?2:touchMode?4:8);
+  const small=memory<=2;
+  const slots=small?1:touchMode||memory<=4?3:5;
+  let budget=(small?36:touchMode?64:memory<=4?96:144)*MiB;
+  let retained=0;
+  // Newest first. An oversized canvas shouldn't evict every smaller tab.
+  for(const [key,view] of [...warm].reverse()){
+    const estimate=(view.frame.contentWindow?.terminalBytes?.()??16*MiB)+5*MiB;
+    if(retained>=slots||estimate>budget){evict(key);continue}
+    retained++;budget-=estimate;
+  }
+}
 function evict(k){
   const view=warm.get(k);
   if(!view)return;
@@ -701,16 +818,22 @@ function park(){
   if(!active?.active()||!layout.open.includes(current)){detach();return}
   const old=active;active=null;
   old.pause();warm.set(current,old);
-  while(warm.size>2)evict(warm.keys().next().value);
+  trimWarm();
 }
-function detach(){
-  clearTimeout(reconnect);
+function detach(keepScreen=false){
   const old=active;
   active=null;
-  old?.dispose();showCompression();notice('');
+  const screen=old?.dispose(keepScreen);
+  showCompression();notice('');
+  return screen;
 }
 function home(){
-  releaseViews();current=null;remember(null);render();
+  // Viewing the workspace is a navigation, not a request to close tabs.
+  // An access revocation still releases every socket and cached surface.
+  if(!loaded)releaseViews();
+  else if(current&&find(current))park();
+  else detach();
+  current=null;remember(null);showCompression();notice('');render();
 }
 function closeTab(k) {
   evict(k);
@@ -737,7 +860,11 @@ function openTab(t,retry=false){
   if(!retry&&current===k&&active?.connecting())return;
   const cached=warm.get(k);
   warm.delete(k);
-  if(retry||k===current)detach();else park();
+  // A browser freeze may close both sockets even on a healthy network.
+  // Keep the last painted surface inert for this exact generation only.
+  let lastScreen;
+  if(retry||k===current)lastScreen=detach(retry&&k===current);
+  else park();
   current=k;layout.space=group(t);remember(k);
   layout.recent=[k,...(layout.recent||[]).filter(x=>x!==k)].slice(0,12);
   get('filter').value='';selection=0;
@@ -749,16 +876,28 @@ function openTab(t,retry=false){
     if(cached.connected()){active=cached;notice('');cached.show();focus();return}
     cached.dispose();
   }
-  notice('正在接入 '+t.Address+'…');set('dims','');
+  if(!lastScreen){notice('正在接入 '+t.Address+'…');set('dims','')}
   const output=window.amberStream?.open();
   showCompression();
   const frame=node('iframe');frame.title='终端 '+t.Address;
   let ws,ready=false,dimensions,initial,expires,credit=0,creditTimer,framed=false;
+  let reconnect,interrupted=false,parkedAt=0;
+  let screenTimer,received=false,painted=false;
+  function releaseScreen(){
+    if(!lastScreen)return;
+    clearTimeout(screenTimer);
+    lastScreen.remove();lastScreen=null;
+  }
+  // A slow or empty attachment must not keep two renderers indefinitely.
+  if(lastScreen)screenTimer=setTimeout(()=>{
+    releaseScreen();
+    if(active===view&&!ready)notice('正在恢复 '+t.Address+' · 输入已暂停',true);
+  },400);
   const encode=new TextEncoder();
   const batches=window.createTerminalBatcher({
-    visible:()=>view.active()&&!document.hidden,
+    visible:()=>view.active()&&!pageActivity.hidden,
     decode:p=>framed?output.decode(p):p,
-    receive:(bytes,echo)=>{retries=0;frame.contentWindow.receive(bytes,echo)},
+    receive:(bytes,echo)=>{received=true;retries=0;frame.contentWindow.receive(bytes,echo)},
     invalid:invalidOutput
   });
   let connecting=true;
@@ -766,8 +905,35 @@ function openTab(t,retry=false){
     if(active!==view)return;
     detach();notice(reason,true);
   }
+  function retryNow(){
+    clearTimeout(reconnect);
+    if(!interrupted||active!==view||current!==k||pageActivity.hidden||offline||leaving||!find(k))return;
+    interrupted=false;
+    retries++;
+    openTab(find(k),true);
+  }
+  function lost(code){
+    if(interrupted)return;
+    releaseScreen();
+    batches.clear();output?.close();
+    if(warm.get(k)===view){evict(k);queueRefresh();return}
+    if(active!==view)return;
+    connecting=false;ready=false;clearTimeout(pending);queueRefresh();
+    showCompression();
+    if(code===4004||code===4001||code===1008){
+      failed(code===4004?'HC 未能接入 '+t.Address:code===4001?'终端已结束':'终端请求被拒绝');return;
+    }
+    interrupted=true;
+    notice('正在恢复 '+t.Address+' · 输入已暂停',true);
+    if(pageActivity.hidden||offline)return;
+    // Back off only while visible. A long outage must not exhaust a
+    // fixed retry count and strand the terminal after connectivity returns.
+    reconnect=setTimeout(retryNow,Math.min(30000,450*2**Math.min(retries,7)));
+  }
   const pending=setTimeout(()=>{
-    if(!ready)failed(ws?'终端连接超时':'终端界面加载超时');
+    if(ready||active!==view)return;
+    if(!ws&&!pageActivity.hidden){failed('终端界面加载超时');return}
+    ws?.close();lost();
   },15000);
   const send=message=>ws.send(JSON.stringify(message));
   const view=active={
@@ -784,8 +950,33 @@ function openTab(t,retry=false){
     connected:()=>ready&&ws.readyState===WebSocket.OPEN,
     active:()=>active===view&&view.connected(),
     beforePaint:batches.beforePaint,
+    afterPaint(ms){
+      batches.afterPaint(ms);
+      if(received&&!painted){painted=true;releaseScreen()}
+    },
     gesture:batches.gesture,
+    syncActivity(){
+      const term=frame.contentWindow;
+      if(pageActivity.hidden){
+        batches.pause();
+        term?.suspendTerminal?.();
+      }else{
+        term?.resumeTerminal?.(true);
+        batches.resume();
+      }
+    },
+    pauseRecovery(){
+      clearTimeout(reconnect);
+      ws?.cancelProbe();
+    },
+    resumeRecovery(check){
+      if(interrupted)retryNow();
+      else if(check&&view.active())ws.probe();
+    },
     pause(){
+      releaseScreen();
+      parkedAt=Date.now();
+      view.pauseRecovery();
       const term=frame.contentWindow;
       (term.suspendTerminal??term.closeTerminalEditor)?.();
       frame.hidden=true;
@@ -795,6 +986,8 @@ function openTab(t,retry=false){
     show(){
       clearTimeout(expires);
       frame.hidden=false;
+      frame.contentWindow.resumeTerminal?.();
+      view.resumeRecovery(Date.now()-parkedAt>=5000);
       showCompression();
       view.contrast();
       view.tools()?.sync(k);
@@ -802,14 +995,21 @@ function openTab(t,retry=false){
       frame.contentWindow.setTerminalFontSize?.(fontSize());
       batches.resume();
     },
-    dispose(){
+    dispose(keepScreen=false){
+      releaseScreen();
+      view.pauseRecovery();
       ready=false;clearTimeout(expires);
       clearTimeout(pending);clearTimeout(creditTimer);batches.clear();
-      document.removeEventListener('visibilitychange',visibility);
-      output?.close();ws?.close();frame.remove();
+      output?.close();ws?.close();
+      if(keepScreen&&painted&&frame.contentWindow?.terminalBytes?.()<=48*1024*1024){
+        frame.contentWindow.suspendTerminal?.();
+        frame.inert=true;frame.classList.add('lastScreen');
+        return frame;
+      }
+      frame.remove();
     },
     message(m){
-      if(!view.connected()&&active!==view)return;
+      if(interrupted||!view.connected()&&active!==view)return;
       if(m.op==='credit'&&view.connected()){
         credit+=m.count;
         if(credit>=64*1024)flushCredit();
@@ -824,10 +1024,11 @@ function openTab(t,retry=false){
         if(!ws)connect();
         else if(view.active())send(m);
       }
-      if(!view.active())return;
+      if(!view.active()||pageActivity.hidden)return;
       if(m.op==='draft'){view.tools()?.showDraft();return}
       if(m.op==='automatic'){send({op:'automatic',text:m.text});return}
       if(m.op==='input'){
+        releaseScreen();
         if(ws.bufferedAmount>1048576){ws.close();warn('输入积压，已停止发送，请检查终端');return}
         view.inputSerial++;
         const bytes=encode.encode(m.text);
@@ -853,15 +1054,10 @@ function openTab(t,retry=false){
     }
     ws.close(4003,'invalid terminal output');
   }
-  function visibility(){
-    if(document.hidden)batches.pause();
-    else batches.resume();
-  }
-  document.addEventListener('visibilitychange',visibility);
   function connect(){
-    ws=socket('attach');ws.binaryType='arraybuffer';
+    ws=socket('attach',()=>{lost();retryNow()});ws.binaryType='arraybuffer';
     ws.onopen=()=>{
-      if(active!==view)return;
+      if(active!==view||interrupted)return;
       initial=dimensions;
       send({address:t.Address,created:t.Created,cols:initial.cols,rows:initial.rows,...output?.offer()});
     };
@@ -882,7 +1078,8 @@ function openTab(t,retry=false){
         clearTimeout(pending);connecting=false;ready=true;notice('');
         showCompression();
         if(dimensions!==initial)send(dimensions);
-        view.contrast();frame.contentWindow.enableInput();view.tools()?.sync(k);focus();
+        view.contrast();frame.contentWindow.enableInput();view.tools()?.sync(k);
+        if(pageActivity.hidden)view.syncActivity();else focus();
         return;
       }
       if(!ready||!(e.data instanceof ArrayBuffer))return;
@@ -892,20 +1089,7 @@ function openTab(t,retry=false){
       }
       batches.push(part);
     };
-    ws.onclose=e=>{
-      batches.clear();output?.close();
-      if(warm.get(k)===view){evict(k);queueRefresh();return}
-      if(active!==view)return;
-      showCompression();
-      connecting=false;ready=false;clearTimeout(pending);queueRefresh();
-      if(e.code===4004||e.code===4001||e.code===1008||retries>=6){
-        failed(e.code===4004?'HC 未能接入 '+t.Address:e.code===4001?'终端已结束':e.code===1008?'终端请求被拒绝':'终端连接中断');return;
-      }
-      notice('正在恢复 '+t.Address+' · 输入已暂停',true);
-      reconnect=setTimeout(()=>{
-        if(active===view&&find(k))openTab(find(k),true);
-      },Math.min(12000,450*2**retries++));
-    };
+    ws.onclose=e=>lost(e.code);
   }
   frame.onload=()=>{
     if(active!==view)return;
@@ -952,7 +1136,7 @@ async function copyPath(path){
   }finally{el.remove();target?.focus({preventScroll:true})}
 }
 function openTerminalLink(href,review=false){
-  if(document.hidden||document.querySelector('dialog[open]'))return;
+  if(pageActivity.hidden||document.querySelector('dialog[open]'))return;
   // Terminal output is untrusted. Only Amber's own file endpoint can
   // start a download immediately, inside the original user gesture.
   let url;
@@ -1193,9 +1377,19 @@ get('path').onclick=async()=>{
 };
 get('add').onclick=get('create').onclick=()=>newTab(workspace());
 window.addEventListener('pagehide',()=>{
-  leaving=true;releaseViews();events?.close();clearTimeout(eventTimer);clearTimeout(refreshTimer);
+  leaving=true;revision++;pauseNetwork();
+  releaseViews();events?.close();events=null;
 });
-window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+window.addEventListener('pageshow',e=>{
+  if(!e.persisted||!leaving)return;
+  // History navigation really did release the sockets. Reuse the cached
+  // workspace document, but revalidate the original HC generation first.
+  leaving=false;pendingRefresh=false;eventDelay=600;
+  if(document.body.classList.contains('fileStart'))return;
+  if(current){restore=current;current=null}
+  loaded=false;
+  refresh();
+});
 // A mobile host can return to this document from its launcher. Reuse the
 // active project and transport. These commands cannot address a terminal,
 // start a transfer or inject input.

@@ -123,6 +123,74 @@ test('burst processing grows with spare time and shrinks after an expensive writ
   assert.equal(size(h.writes),30*64*K);
 });
 
+test('a fast sustained burst uses available frame time, then falls back on a missed frame or gesture',()=>{
+  const h=harness(.5);
+  h.hide();
+  for(let i=0;i<32;i++)h.push(Buffer.alloc(64*K,i));
+  h.show();
+  function advance(dt){
+    const before=size(h.writes);h.frame(dt);return size(h.writes)-before;
+  }
+  assert.equal(advance(),256*K);
+  assert.equal(advance(),512*K);
+  assert.equal(advance(48),256*K);
+  h.queue.gesture();
+  assert.equal(advance(),256*K);
+  h.hide();h.show();
+  assert.equal(advance(),256*K);
+  h.finish();
+  assert.equal(size(h.writes),2048*K);
+});
+
+test('repeated log fragments join before paint, while echoes and gestures never wait for another packet',()=>{
+  const h=harness(),head=Buffer.alloc(1024,65),body=Buffer.alloc(22*K,66);
+  h.push(body);h.frame(50);
+  h.push(head);
+  assert.equal(h.writes.length,1);
+  h.frame(1); // same burst as the head
+  h.push(block(body));h.frame();
+  assert.ok(h.writes[1].equals(Buffer.concat([head,body])));
+  h.frame(50);h.push(head);h.frame(1);h.frame();
+  assert.ok(h.writes[2].equals(head),'no subsequent packets');
+  h.frame(50);h.push(body);h.frame(50);
+  h.queue.expectEcho();h.push(head);
+  assert.equal(h.priority.at(-1),true);
+  h.frame(50);h.queue.gesture();h.push(head);
+  assert.equal(h.writes.length,6);
+  h.hide();h.show();h.push(head);
+  assert.equal(h.writes.length,7);
+});
+
+test('affordable large tails join the current paint without overrunning its budget',()=>{
+  const h=harness(.7);
+  h.push(Buffer.alloc(32*K));h.push(block(Buffer.alloc(23*K)));
+  h.queue.beforePaint();
+  assert.equal(size(h.writes),55*K);
+  assert.equal(h.frames.size,0);
+  const slow=harness(9);
+  slow.push(Buffer.alloc(32*K));slow.push(Buffer.alloc(23*K));
+  slow.queue.beforePaint();
+  assert.ok(size(slow.writes)>=32*K&&size(slow.writes)*9/(64*K)<=1000/60*.4);
+  slow.finish();
+  assert.equal(size(slow.writes),55*K);
+});
+
+test('measured paint cost returns spare time to parsing only during a continuous burst',()=>{
+  const frameBytes=paint=>{
+    const h=harness(2);
+    h.hide();
+    for(let i=0;i<28;i++)h.push(Buffer.alloc(64*K,i));
+    h.show();h.frame();
+    const before=size(h.writes);
+    h.queue.afterPaint(paint);
+    h.frame();
+    return size(h.writes)-before;
+  };
+  assert.ok(frameBytes(1)>frameBytes(NaN));
+  assert.ok(frameBytes(11)<frameBytes(NaN));
+  assert.ok(frameBytes(1)<=320*K);
+});
+
 test('gestures and high refresh rates leave extra time for drawing and input',()=>{
   function at(rate,gesture=false){
     const h=harness(2);

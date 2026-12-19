@@ -33,6 +33,9 @@ func TestMeshIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
+	if res.Header.Get("Amber-Resume") != "1" {
+		t.Fatal("resume checks not advertised")
+	}
 	var tabs []tab
 	if err = json.NewDecoder(res.Body).Decode(&tabs); err != nil || len(tabs) != 1 || tabs[0].Address != "t7" {
 		t.Fatal(res.Status, err)
@@ -47,5 +50,18 @@ func TestMeshIntegration(t *testing.T) {
 	var msg []string
 	if err = wsjson.Read(ctx, ws, &msg); err != nil || len(msg) != 2 || msg[1] != "ready" {
 		t.Fatal(msg, err)
+	}
+	if err = wsjson.Write(ctx, ws, map[string]string{"op": "probe"}); err != nil {
+		t.Fatal(err)
+	}
+	var reply string
+	if err = wsjson.Read(ctx, ws, &reply); err != nil || reply != "alive" {
+		t.Fatal(reply, err)
+	}
+	if err = wsjson.Write(ctx, ws, map[string]string{"op": "input"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = ws.Read(ctx); err == nil || ctx.Err() != nil {
+		t.Fatal("event stream accepted a terminal action")
 	}
 }

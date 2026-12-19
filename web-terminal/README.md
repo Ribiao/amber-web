@@ -82,11 +82,13 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
 - `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
-- `node web-terminal/pixel-check.cjs` 检查不同像素密度下增量绘制与完整重绘的差异。
+- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比增量绘制和逐字完整重绘。
+- `node web-terminal/batch-bench.cjs --scroll --plain "旧版.app" "dist/web/Amber Web.app"` 在相同历史输出上派发 120 次滚轮事件，检查每次滚动位置并分别统计事件处理、绘制及包含等待下一帧的总耗时。
 - 在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证文件和终端交互。
 - 在 tunnel 目录执行 `go test -count=1 -run '^TestOutput' ./internal/desktop` 检查协商、跨块历史、短更新、退避、流控及旧版兼容。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestOutputBrowser$' -v ./internal/desktop` 验证桌面、触屏、解码降级和恢复。在命令前增加 `AMBER_ZSTD_BENCH=1` 可改跑五轮交替开关对照，使用独立回显进程和限速代理，不接触实际终端。
-- `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。测试交替切换四个标签，检查再次创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
+- `node web-terminal/recovery-check.cjs` 使用模拟连接和真实渲染器，验证桌面、触屏和低内存设备的视图保留上限、过期、后台暂停、网络恢复、无响应连接、通知订阅、浏览器前进后退和旧版服务兼容。
+- `node web-terminal/switch-check.cjs 17829` 连接专用的本机测试端口。使用独立 HC 会话和四个 /bin/cat 终端 t1 到 t4。先轮换四个标签，核对两轮重复访问没有重新接入，再强制淘汰并检查重新创建渲染器时的静态资源传输。加 `--zstd` 可在回环地址测试压缩。旧版本可加 `--baseline` 仅输出结果。
 
 ## 旧版宿主兼容记录
 

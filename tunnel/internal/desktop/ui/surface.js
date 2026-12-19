@@ -194,6 +194,7 @@ window.amberTerminal = {
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,
   afterPreview:()=>owner.focus?.(),
   beforePaint() { owner.beforePaint?.(); },
+  afterPaint:owner.afterPaint,
   gesture:owner.gesture,
   postMessage(data) { owner.message(JSON.parse(data)); },
   bindDock(movable) {
