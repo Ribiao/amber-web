@@ -66,6 +66,15 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(set(args[-5:]), set(self.path.iterdir()))
         self.writes.append("draft")
 
+    def test_build_follows_local_trials_and_is_stable_on_rerun(self):
+        os.environ["GITHUB_RUN_NUMBER"] = "2"
+        for attempt in ("1", "2"):
+            os.environ["GITHUB_RUN_ATTEMPT"] = attempt
+            with patch("release.output") as result:
+                release.plan()
+                result.assert_called_once_with("0.10.1", "39")
+        self.assertEqual(self.writes, [])
+
     def test_approved_draft_promoted_once(self):
         release.publish(self.path)
         self.assertEqual(self.writes, ["draft", "publish"])
