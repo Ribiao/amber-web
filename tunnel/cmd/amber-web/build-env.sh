@@ -31,7 +31,8 @@ amber_build_web() {
 amber_web_licenses() {
     local dir=$1 goroot license
     mkdir -p "$dir"
-    cp internal/desktop/ui/LICENSE-ghostty{,-web} internal/desktop/ui/LICENSE-zstd "$dir/"
+    cp ../LICENSE "$dir/LICENSE-amber"
+    cp internal/desktop/ui/LICENSE-{ghostty,ghostty-web,qrcode,zstd} "$dir/"
     goroot=$(go env GOROOT)
     license="$goroot/LICENSE"
     # Homebrew keeps the toolchain in libexec and the license one level up.

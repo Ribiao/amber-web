@@ -21,7 +21,7 @@ PACKAGES = {
 }
 SUMS = "SHA256SUMS"
 LICENSES = {"LICENSE-" + name for name in (
-    "ghostty", "ghostty-web", "go", "klauspost-compress", "toml",
+    "amber", "ghostty", "ghostty-web", "go", "klauspost-compress", "qrcode", "toml",
     "websocket.txt", "x-sys", "zstd",
 )}
 
@@ -74,6 +74,10 @@ def smoke(directory, target):
     prefix = "Amber Web.app/Contents/" if system == "darwin" else f"amber-web-{target}/"
     resources = "Resources/" if system == "darwin" else ""
     license_dir = resources or "licenses/"
+    notices = {
+        prefix + license_dir + "LICENSE-amber": ROOT / "LICENSE",
+        prefix + license_dir + "LICENSE-qrcode": ROOT / "tunnel/internal/desktop/ui/LICENSE-qrcode",
+    }
     template = resources + "amber-web.example.toml"
     files = {binary, template} | {license_dir + s for s in LICENSES}
     files |= {"linux": {"amber-web.service", "amber-web.busybox"},
@@ -94,6 +98,7 @@ def smoke(directory, target):
                 exe.write_bytes(tar.extractfile(entry).read())
                 exe.chmod(0o700)
                 example = tar.extractfile(prefix + template).read()
+                packaged = {key: tar.extractfile(key).read() for key in notices}
         else:
             with ZipFile(path) as z:
                 names = z.namelist()
@@ -101,11 +106,15 @@ def smoke(directory, target):
                        for m in z.infolist()):
                     raise ValueError("invalid zip entry")
                 example = z.read(prefix + template)
+                packaged = {key: z.read(key) for key in notices}
                 if system == "windows":
                     exe = base / binary
                     exe.write_bytes(z.read(prefix + binary))
                     if z.read(prefix + "windows.ps1") != (ROOT / "deploy/windows.ps1").read_bytes():
                         raise ValueError("unexpected installer")
+        for key, source in notices.items():
+            if packaged[key] != source.read_bytes():
+                raise ValueError(f"packaged license differs from source: {key}")
         if sorted(names) != sorted(prefix + f for f in files):
             raise ValueError(f"unexpected {target} release tree: {names}")
         if system == "darwin":
