@@ -45,6 +45,10 @@ go run ./cmd/amber-web --local-only
 
 服务入口在 `tunnel/cmd/amber-web/`，HC 接口和工作区服务分别位于 `tunnel/hc/` 与 `tunnel/internal/desktop/`，Web 前端位于 `tunnel/internal/desktop/ui/`。打包脚本及部署工具见 `deploy/`。
 
+## 开源许可
+
+Amber Web 自有源代码采用 [Apache License 2.0](LICENSE)（`Apache-2.0`）。第三方代码、依赖和品牌标识保留各自的许可及权利。分发包内的 `LICENSE-amber` 包含本项目的许可证全文。
+
 ## 第三方组件
 
-Ghostty、ghostty-web 和 Zstandard 的许可文件随 [前端资源](tunnel/internal/desktop/ui/) 提供。可执行发布包还附带 Go 运行时与直接依赖的许可说明。仓库仅包含 Amber Web 及相关构建、测试、部署文件。
+Ghostty、ghostty-web、二维码组件和 Zstandard 的许可文件随 [前端资源](tunnel/internal/desktop/ui/) 提供。可执行发布包还附带 Go 运行时与直接依赖的许可说明。仓库仅包含 Amber Web 及相关构建、测试、部署文件。
