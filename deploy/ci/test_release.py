@@ -94,6 +94,8 @@ class TestRelease(unittest.TestCase):
 
     def test_invalid_authority_or_stale_input_never_creates_draft(self):
         for obj, key, value in [
+                (os.environ, "GITHUB_REPOSITORY", "Weakcat/amber-web"),
+                (self.approved, "user", dict(login="Ribiao")),
                 (self.approved, "state", "rejected"), (self.approved, "user", dict(login="someone")),
                 (self.approved, "environments", [dict(name="staging")]),
                 (self.responses, "actions/runs/123/approvals", []),

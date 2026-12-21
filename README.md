@@ -1,12 +1,14 @@
 # Amber Web
 
-[![CI](https://github.com/Weakcat/amber-web/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Weakcat/amber-web/actions/workflows/ci.yml) · [构建、演练与发布](deploy/ci/README.md)
+[![CI](https://github.com/Ribiao/amber-web/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ribiao/amber-web/actions/workflows/ci.yml) · [构建、演练与发布](deploy/ci/README.md)
 
 在浏览器里连接自己的电脑。Amber Web 提供终端、工作区和文件管理，终端程序由 [Herdr Core（hc）](https://github.com/herdrdev/herdr-core) 独立运行。关闭网页或升级 Amber Web 后，可以重新接入同一个 HC 会话。
 
 电脑端底栏显示 Amber Web 所在主机的 CPU、内存和系统盘使用率。将鼠标停在内存或磁盘上可查看已用和总容量。页面可见时约每 5 秒更新，CPU 首次读数需要两次采样。窗口变窄时先隐藏用量条，空间不足时整组收起。手机和后台页面不请求这些数据。
 
-[下载安装包](https://github.com/Weakcat/amber-web/releases/latest) · [部署与回退](deploy/README.md) · [操作手册](design/web/README.md) · [构建参数](deploy/README.md#ci-构建版本) · [前端开发和测试](web-terminal/README.md)
+[下载安装包](https://github.com/Ribiao/amber-web/releases/latest) · [部署与回退](deploy/README.md) · [操作手册](design/web/README.md) · [构建参数](deploy/README.md#ci-构建版本) · [前端开发和测试](web-terminal/README.md)
+
+> **仓库迁移提示**　1.0.0 及更早版本使用旧更新地址，无法跟随仓库迁移。请在新版发布后，从本仓库的 Releases 手动安装一次新版，保留原配置。
 
 > **默认入口免登录。** 本机和 NetBird 入口只适用于可信设备，请勿转发到公网。1.0.0 起可选用[独立的 HTTPS 扫码入口](deploy/README.md#独立扫码入口)，需要支持配对的 Amber Android。每台获准设备都能操作运行账号的终端和文件。推荐使用普通系统账号。
 

@@ -115,7 +115,7 @@ function createUpdatePanel({reread,canRefresh}){
     }else if(task==='confirm'){
       confirmID=state.id;
       set('updateTarget','从 '+state.current+' 升级至 '+state.latest+'？');
-      get('releaseNotes').href='https://github.com/Weakcat/amber-web/releases/tag/v'+state.latest;
+      get('releaseNotes').href='https://github.com/Ribiao/amber-web/releases/tag/v'+state.latest;
       confirm.hidden=false;
       action.hidden=action.disabled=automatic.disabled=true;
       get('cancelUpdate').focus({preventScroll:true});

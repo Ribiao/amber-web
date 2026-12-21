@@ -8,7 +8,8 @@ import subprocess
 
 from packages import ROOT, inventory, sha
 
-REPO = "Weakcat/amber-web"
+REPO = "Ribiao/amber-web"
+PRODUCTION_REVIEWER = "Weakcat"
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 
 
@@ -96,7 +97,7 @@ def authorize(path):
     # A deleted environment can be recreated without protection by GitHub.
     # Require the independent approval record as well as the job's environment.
     approvals = api(f"actions/runs/{os.environ['GITHUB_RUN_ID']}/approvals")
-    require(any(item["state"] == "approved" and item["user"]["login"] == REPO.split("/")[0]
+    require(any(item["state"] == "approved" and item["user"]["login"] == PRODUCTION_REVIEWER
                 and any(env["name"] == "production" for env in item["environments"])
                 for item in approvals), "missing production approval for this run")
     verify_bundle(path)

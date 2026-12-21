@@ -19,8 +19,8 @@ import (
 )
 
 const (
-	releaseBase = "https://github.com/Weakcat/amber-web/releases/download/"
-	latestURL   = "https://api.github.com/repos/Weakcat/amber-web/releases/latest"
+	releaseBase = "https://github.com/Ribiao/amber-web/releases/download/"
+	latestURL   = "https://api.github.com/repos/Ribiao/amber-web/releases/latest"
 	maxPackage  = 64 << 20
 	maxManifest = 64 << 10
 )

@@ -85,7 +85,7 @@ async function check(browser,width,height,touch){
     await wait('updateAction','立即升级');
     await click('updateAction');
     await shot('confirm');
-    assert.equal(await page.getAttribute('#releaseNotes','href'),'https://github.com/Weakcat/amber-web/releases/tag/v1.2.0');
+    assert.equal(await page.getAttribute('#releaseNotes','href'),'https://github.com/Ribiao/amber-web/releases/tag/v1.2.0');
     assert.equal(await page.isVisible('#updateAction'),false);
     assert.equal(events.some(e=>e.op==='install'),false);
     assert.match(await page.textContent('#updateTarget'),/1\.1\.0.*1\.2\.0/);

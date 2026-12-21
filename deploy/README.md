@@ -145,7 +145,7 @@ shasum -a 256 -c SHA256SUMS
 
 网络重试耗尽或 GitHub 限流时，开启了自动升级的服务器会在一小时后重新检查。安装包校验失败或新版启动回退后，暂停自动安装该包，可以手动重试。更新状态保存在上述回退目录的 `state.json` 中，Windows 使用安装目录下的 `updates\state.json`。不改动 TOML、HC、NetBird 或浏览器偏好。
 
-发布源固定为 [Weakcat/amber-web 最新正式版](https://github.com/Weakcat/amber-web/releases/latest)。服务器需能通过 HTTPS 访问 GitHub API、发布页和下载节点。客户端核对 GitHub 资产摘要、清单中的 SHA-256、解压目录、平台、程序版本和配置。清单和摘要来自同一发布源，信任边界包括该仓库的发布权限。请保护发布账号及 CI 凭据，尤其是运行在高权限账号下的设备。
+发布源固定为 [Ribiao/amber-web 最新正式版](https://github.com/Ribiao/amber-web/releases/latest)。服务器需能通过 HTTPS 访问 GitHub API、发布页和下载节点。客户端核对 GitHub 资产摘要、清单中的 SHA-256、解压目录、平台、程序版本和配置。清单和摘要来自同一发布源，信任边界包括该仓库的发布权限。请保护发布账号及 CI 凭据，尤其是运行在高权限账号下的设备。
 
 macOS 和 Linux 在原进程中切换版本，保留服务管理器跟踪的进程号。如果新程序报告首次启动失败，会检查旧程序摘要并尝试恢复。若进程被系统直接终止或断电，先手动查看当前版本和日志，再按平台步骤使用保留副本恢复。网页更新不替换 HC，重新连接后可以继续使用原终端。
 
