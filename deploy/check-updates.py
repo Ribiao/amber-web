@@ -55,8 +55,8 @@ def overlay(build, base, broken):
         changes[str(source)] = str(target)
 
     rewrite("internal/update/feed.go", [
-        ("https://api.github.com/repos/Weakcat/amber-web/releases/latest", base + "/latest"),
-        ("https://github.com/Weakcat/amber-web/releases/download/", base + "/packages/"),
+        ("https://api.github.com/repos/Ribiao/amber-web/releases/latest", base + "/latest"),
+        ("https://github.com/Ribiao/amber-web/releases/download/", base + "/packages/"),
     ])
     rewrite("internal/update/manager.go", [("10 * time.Minute", "2 * time.Second")])
     if broken:

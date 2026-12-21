@@ -1,6 +1,6 @@
 # 从 PR 到 GitHub Release
 
-Amber Web 的正式渠道是 [Weakcat/amber-web 的最新正式版](https://github.com/Weakcat/amber-web/releases/latest)。发布后，已开启自动升级且满足安装条件的服务器会自行跟进。GitHub Actions 只构建和发布文件，不连接个人电脑。
+Amber Web 的正式渠道是 [Ribiao/amber-web 的最新正式版](https://github.com/Ribiao/amber-web/releases/latest)。发布后，已开启自动升级且满足安装条件的服务器会自行跟进。GitHub Actions 只构建和发布文件，不连接个人电脑。
 
 ## 日常开发
 
@@ -19,7 +19,7 @@ Amber Web 的正式渠道是 [Weakcat/amber-web 的最新正式版](https://gith
 
 ## 演练
 
-在 [Release 工作流](https://github.com/Weakcat/amber-web/actions/workflows/release.yml) 选择 **Run workflow** 和 `main`，也可以在仓库执行以下命令。
+在 [Release 工作流](https://github.com/Ribiao/amber-web/actions/workflows/release.yml) 选择 **Run workflow** 和 `main`，也可以在仓库执行以下命令。
 
 ```sh
 gh workflow run release.yml --ref main
@@ -30,7 +30,7 @@ gh workflow run release.yml --ref main
 ## 正式发布
 
 1. 确认目标提交已经合入 `main` 且检查通过，选择一个高于当前正式版、从未使用的 `vX.Y.Z` 标签。下面的 `v1.2.3` 仅作示例。命令直接标记已拉取的远端主分支，不依赖本地工作树。
-2. 推送这一个标签后，打开 [Release 运行记录](https://github.com/Weakcat/amber-web/actions/workflows/release.yml)。在摘要核对版本、提交、构建号、候选文件和校验值。
+2. 推送这一个标签后，打开 [Release 运行记录](https://github.com/Ribiao/amber-web/actions/workflows/release.yml)。在摘要核对版本、提交、构建号、候选文件和校验值。
 3. 点击 **Review deployments → production → Approve and deploy**。这次确认允许工作流公开发布。想停止时选择拒绝或取消运行。
 
 ```sh
@@ -46,7 +46,7 @@ git push origin refs/tags/v1.2.3
 ```sh
 # 在同一版本的四个包和 SHA256SUMS 所在目录执行
 shasum -a 256 -c SHA256SUMS
-gh attestation verify SHA256SUMS --repo Weakcat/amber-web --signer-workflow Weakcat/amber-web/.github/workflows/release.yml
+gh attestation verify SHA256SUMS --repo Ribiao/amber-web --signer-workflow Ribiao/amber-web/.github/workflows/release.yml
 ```
 
 构建证明从启用这套流程的首个正式版开始提供。macOS 仍使用临时签名，Windows 没有 Authenticode 签名。以上测试不安装系统服务，也不验证真实 NetBird 链路。
@@ -63,6 +63,7 @@ gh attestation verify SHA256SUMS --repo Weakcat/amber-web --signer-workflow Weak
 这些保护保存在 GitHub 仓库中，复制源码时需要单独配置。
 
 - `main` 要求 PR，所需批准数为 0。要求分支与基线同步，并将 GitHub Actions 的 `CI required` 设为必需检查。对管理员同样生效，禁止强推和删除。
+- 组织名和审批人分开配置。更换审批人时，同步更新 GitHub 环境、`release.py` 的 `PRODUCTION_REVIEWER` 和审批测试。
 - `production` 只接受类型为 tag 的 `v*.*.*`，指定 `Weakcat` 为审批人，允许本人审批，关闭管理员绕过。版本格式还要经过脚本的严格校验。
 - 工作流使用 GitHub 标准托管运行器。构建和测试仅有读取权限。只有获批的发布任务申请写入发布、构建证明及 OIDC 所需权限，无需个人令牌或内网凭据。第三方下载固定校验值，Actions 固定完整提交。
 - 托管端使用 Go 1.26 系列、Node 24 与锁定的 Playwright。更新 HC 或 actionlint 时一并核实上游归档摘要。前端和安装脚本变更后可按[本地测试说明](../../web-terminal/README.md#测试)复查。发布策略的离线单测命令为 `python3 -m unittest discover -s deploy/ci -v`。
