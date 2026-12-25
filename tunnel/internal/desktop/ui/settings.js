@@ -1,22 +1,18 @@
 'use strict';
 window.amberSettings=(()=>{
   const dialog=get('preferences'),content=get('prefContent'),search=get('prefSearch');
+  let prefComposing=false;
   const tabs=[...get('prefNav').children];
   const panels=tabs.map(tab=>get(tab.getAttribute('aria-controls')));
   const names=tabs.map(tab=>tab.id.replace(/Prefs$/,''));
   const catalog=keyTools.preferences;
-  const system=matchMedia('(prefers-color-scheme:dark)');
+  const {system,colors,palette}=amberAppearance;
   const narrow=matchMedia('(max-width:760px), (max-height:470px)');
-  const colors={amber:'琥珀',mint:'松石',sky:'海蓝',iris:'紫藤'};
   const themes=['system','dark','light'];
   const defaultLook={theme:'system',tone:'amber',size:defaultFont,contrast:true};
   let editor;
   const positions=new Map();
-  let draft,initial,page,requesting=false;
-  function palette(el,value){
-    el.dataset.mode=value.theme==='dark'||(value.theme!=='light'&&system.matches)?'dark':'light';
-    el.dataset.tone=Object.hasOwn(colors,value.tone)?value.tone:'amber';
-  }
+  let draft,initial,page,machineVersion,requesting=false;
   function syncPalette(){
     palette(document.documentElement,layout);
     if(dialog.open)palette(dialog,draft.look);
@@ -52,22 +48,35 @@ window.amberSettings=(()=>{
   get('contrast').onchange=e=>{draft.look.contrast=e.target.checked};
 
   // Only show gestures available to the current input model.
-  const inputOptions={attach:'prefAttach',noTap:'prefTap',double:'prefDouble',haptic:'prefHaptic'};
-  const wheel=get('wheelSpeed'),slower=get('wheelSlower'),faster=get('wheelFaster');
-  function updateWheel(){
-    const speed=wheel.valueAsNumber;
-    draft.tools.wheelSpeed=speed;
-    set('wheelValue',speed+'×');
-    wheel.setAttribute('aria-valuetext',speed+' 倍');
-    slower.disabled=speed<=Number(wheel.min);faster.disabled=speed>=Number(wheel.max);
+  const inputOptions={attach:'prefAttach',noTap:'prefTap',double:'prefDouble',haptic:'prefHaptic',tuiImmediate:'prefImmediate'};
+  get('touchScrollCard').hidden=!(touchMode||navigator.maxTouchPoints>0);
+  function speedControl(id,title,symbol){
+    const key=id+'Speed',line=node('div','','prefLine'),control=node('div','','wheelControl');
+    const label=node('label',title,'prefLabel'),value=node('output','','speedValue'),slider=node('input');
+    label.htmlFor=key;label.prepend(icon(symbol));
+    value.id=id+'Value';value.setAttribute('for',key);
+    Object.assign(slider,{id:key,type:'range',min:'0.25',max:'4',step:'0.25'});
+    slider.setAttribute('aria-describedby',id+'Hint');
+    const slower=btn('降低'+title,()=>{slider.stepDown();update();mark('input')},'minus');
+    const faster=btn('提高'+title,()=>{slider.stepUp();update();mark('input')},'plus');
+    slower.id=id+'Slower';faster.id=id+'Faster';
+    line.append(label,value);control.append(slower,slider,faster);
+    get(id+'Row').prepend(line,control);
+    function update(){
+      const speed=slider.valueAsNumber;
+      draft.tools[key]=speed;value.value=speed+'×';
+      slider.setAttribute('aria-valuetext',speed+' 倍');
+      slower.disabled=speed<=Number(slider.min);faster.disabled=speed>=Number(slider.max);
+    }
+    slider.oninput=slider.onchange=update;
+    return ()=>{slider.value=draft.tools[key];update()};
   }
-  wheel.oninput=wheel.onchange=updateWheel;
-  slower.onclick=()=>{wheel.stepDown();updateWheel();mark('input')};
-  faster.onclick=()=>{wheel.stepUp();updateWheel();mark('input')};
+  const speeds=[speedControl('wheel','滚轮速度','mouse'),speedControl('tui','全屏滑动速度','shell'),
+    speedControl('history','历史滑动速度','sort')];
   get('tapRow').hidden=get('doubleRow').hidden=!touchMode;
   get('hapticRow').hidden=!touchMode||!navigator.vibrate;
   function showInput(){
-    wheel.value=draft.tools.wheelSpeed;updateWheel();
+    for(const show of speeds)show();
     for(const [key,id] of Object.entries(inputOptions)){
       const input=get(id);
       input.checked=key==='noTap'?!draft.tools.noTap:!!draft.tools[key];
@@ -184,11 +193,15 @@ window.amberSettings=(()=>{
   // Search entries point to real rows, including sections in the key
   // editor. Hidden device-specific gestures are never indexed.
   const index=[
+    ['machineRow','服务器名称','网页标题 机器名 服务器 共享 设备 外观 machine server title'],
     ['modeRow','界面主题','浅色 深色 跟随系统 外观 theme'],
     ['colorRow','强调色','配色 琥珀 海蓝 紫藤 松石 外观 color'],
     ['fontRow','终端字号','字体 大小 缩放 字号预览 外观 font'],
     ['contrastRow','Codex 深色适配','文字 对比度 终端 外观'],
     ['wheelRow','滚轮速度','鼠标 触控板 历史 滚动速度 灵敏度 wheel mouse trackpad scroll'],
+    ['tuiRow','全屏滑动速度','触屏 触摸 手势 对话 滚动 灵敏度 Kimi Codex Claude TUI scroll'],
+    ['immediateRow','优先响应','触屏 触摸 全屏 滑动 跟手 延迟 Kimi Codex Claude TUI'],
+    ['historyRow','历史滑动速度','触屏 触摸 普通终端 滚动 灵敏度 惯性 滑行 scroll'],
     ['attachRow','输入框显示附件按钮','文件 上传 附加'],
     ['tapRow','轻点终端唤起键盘','触摸 输入 软键盘'],
     ['doubleRow','双击终端粘贴到输入框','剪贴板 手势'],
@@ -227,7 +240,7 @@ window.amberSettings=(()=>{
     const list=node('div','','prefCard');
     for(const [id,label,tags] of index){
       const target=get(id);
-      if(target.hidden)continue;
+      if(target.hidden||target.closest('.prefCard[hidden]'))continue;
       const i=panels.indexOf(target.closest('[role=tabpanel]'));
       const text=[tabs[i].textContent,label,tags].join(' ').toLowerCase();
       if(!query.split(/\s+/).every(part=>text.includes(part)))continue;
@@ -258,7 +271,7 @@ window.amberSettings=(()=>{
     reset.hidden=page==='about';
     if(!reset.hidden){
       reset.lastChild.textContent=({appearance:'恢复默认外观',input:'恢复输入习惯',key:'恢复默认排列',alerts:'恢复默认通知'})[page];
-      reset.title=({appearance:'恢复默认主题、强调色、字号与对比度',input:'恢复滚轮速度和输入开关，保留自定义回复',
+      reset.title=({appearance:'恢复默认主题、强调色、字号与对比度',input:'恢复滚动速度和输入开关，保留自定义回复',
         key:'恢复常用按键与顺序，保留自定义按键',alerts:'关闭任务通知并恢复默认类型'})[page];
       reset.setAttribute('aria-label',reset.lastChild.textContent);
     }
@@ -284,17 +297,22 @@ window.amberSettings=(()=>{
     if(next===undefined)return;
     e.preventDefault();tabs[next].click();tabs[next].focus();
   };
+  search.addEventListener('compositionstart',()=>{prefComposing=true});
+  search.addEventListener('compositionend',()=>{prefComposing=false});
   search.oninput=filter;
   search.onkeydown=e=>{
-    if(e.isComposing)return;
+    if(composingKey(e)||prefComposing){
+      if(['Enter','Escape','ArrowDown','ArrowUp'].includes(e.key))e.stopPropagation();
+      return;
+    }
     const first=results.hidden?null:results.querySelector('button');
-    if(e.key==='Enter'&&first){e.preventDefault();first.click()}
+    if(e.key==='Enter'&&first){e.preventDefault();e.stopPropagation();first.click()}
     if(e.key==='ArrowDown'&&first){e.preventDefault();first.focus()}
   };
   get('findPref').onclick=()=>showSearch(true);
   get('clearPrefSearch').onclick=()=>{search.value='';showSearch(false);activate(page);tabs[names.indexOf(page)].focus()};
   dialog.onkeydown=e=>{
-    if(e.isComposing)return;
+    if(composingKey(e)||prefComposing)return;
     if(e.key==='Escape'&&(dialog.classList.contains('searching')||search.value)){
       e.preventDefault();get('clearPrefSearch').click();
     }else if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='f'){
@@ -305,6 +323,7 @@ window.amberSettings=(()=>{
     const {keys,custom,...input}=draft.tools;
     switch(section){
       case 'appearance':return JSON.stringify(draft.look);
+      case 'machine':return get('machineName').value.trim();
       case 'key':return JSON.stringify([keys,custom]);
       case 'input':return JSON.stringify(input);
       case 'replies':return JSON.stringify(replies());
@@ -312,9 +331,10 @@ window.amberSettings=(()=>{
     }
   }
   const changed=section=>snapshot(section)!==initial[section];
+  const machineChanged=()=>machineVersion!==null&&changed('machine');
   function mark(section){
     if(!initial)return;
-    get(section+'Prefs').classList.toggle('dirty',changed(section)||(section==='input'&&changed('replies')));
+    get(section+'Prefs').classList.toggle('dirty',changed(section)||(section==='appearance'&&machineChanged())||(section==='input'&&changed('replies')));
     set('prefState',tabs.some(b=>b.classList.contains('dirty'))?'未保存':'');
   }
   function readOnly(){return page==='about'&&!tabs.some(b=>b.classList.contains('dirty'))}
@@ -324,7 +344,7 @@ window.amberSettings=(()=>{
       case 'appearance':
         draft.look={...defaultLook};showLook();break;
       case 'input':
-        Object.assign(draft.tools,{attach:true,noTap:true,double:false,haptic:false,wheelSpeed:1});showInput();break;
+        Object.assign(draft.tools,catalog.inputDefaults);showInput();break;
       case 'key':
         editor.reset();break;
       case 'alerts':
@@ -336,6 +356,7 @@ window.amberSettings=(()=>{
     return {enabled:!!source.notify,types:Object.fromEntries(Object.keys(notificationLabels).map(k=>[k,source.alertTypes?.[k]!==false]))};
   }
   dialog.oncancel=e=>{
+    if(prefComposing){e.preventDefault();return}
     if(updates.cancelConfirm()){e.preventDefault();return}
     if(dialog.classList.contains('searching')||search.value){
       e.preventDefault();get('clearPrefSearch').click();
@@ -351,11 +372,14 @@ window.amberSettings=(()=>{
       alerts:alertsFrom(layout),tools:catalog.snapshot()
     };
     initial=null;page=null;positions.clear();showSearch(false);
+    machineVersion=spaces.shared?spaces.shared.version:null;
+    get('machineCard').hidden=!spaces.shared;get('machineRow').hidden=!spaces.shared;
+    get('machineName').value=spaces.shared?.machine||'';
     editor??=createKeyEditor(catalog,()=>mark('key'));
     showLook();showInput();showAlerts();editor.load(draft.tools);
     get('replyFields').replaceChildren();
     for(const line of read('replies',catalog.defaultReplies))addReply(line);
-    initial=Object.fromEntries([...names,'replies'].map(k=>[k,snapshot(k)]));
+    initial=Object.fromEntries([...names,'replies','machine'].map(k=>[k,snapshot(k)]));
     for(const tab of tabs)tab.classList.remove('dirty');
     set('prefState','');
     activate(start);
@@ -364,6 +388,26 @@ window.amberSettings=(()=>{
     tab.setAttribute('autofocus','');dialog.showModal();tab.removeAttribute('autofocus');
     content.scrollTop=0;
     if(target)activate(start,target);
+  }
+  async function saveMachine(){
+    if(!machineChanged())return true;
+    const owner=draft,name=get('machineName').value.trim();
+    if([...name].length>60){activate('appearance');set('prefState','服务器名称最多 60 个字符');return false}
+    busy(true);
+    try{
+      if(!spaces.shared)throw Error('共享工作区不可用，请重新打开设置');
+      await spaces.edit({kind:'machine',name},machineVersion);
+    }catch(error){
+      if(dialog.open&&owner===draft){
+        busy(false);activate('appearance');set('prefState',error.message||'服务器名称保存失败');
+      }
+      return false;
+    }
+    render();
+    if(!dialog.open||owner!==draft)return false;
+    machineVersion=spaces.shared?.version??machineVersion;
+    initial.machine=snapshot('machine');mark('appearance');
+    busy(false);return true;
   }
   function saveChanges(){
     const {size,theme,tone,contrast}=draft.look;
@@ -423,6 +467,7 @@ window.amberSettings=(()=>{
         showAlerts('未获得通知权限。你仍可保存其他设置。');return;
       }
     }
+    if(!await saveMachine())return;
     saveChanges();
   };
   get('preferencesBtn').onclick=()=>open();
@@ -432,7 +477,7 @@ window.amberSettings=(()=>{
     updates.close();
     clearVersion();
     for(const item of get('licenseRow').querySelectorAll('details[open]'))item.open=false;
-    busy(false);initial=null;draft=null;focus();
+    busy(false);initial=null;draft=null;machineVersion=null;focus();
   };
   return {open,connected:updates.connected};
 })();

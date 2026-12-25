@@ -348,7 +348,7 @@ function createKittyGraphics(term, invalidate, reply) {
     }
     yield bytes;
     if (!restricted) {
-      const delta=term.getScrollbackLength()-before;
+      const delta=term.wasmTerm.scrollAdvance?.() ?? term.getScrollbackLength()-before;
       if (delta>0) shift(0,last,-delta,true);
       // Ghostty evicts whole pages at its history limit.
       if (delta<0) {

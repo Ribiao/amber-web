@@ -10,6 +10,13 @@
 - 解析线程只导入同源引擎脚本。服务端在 Worker 的响应中禁止网络连接和嵌套 Worker。解析内容仅在内存中处理，故障提示不包含原文。退出工作区页面或淘汰视图时终止 Worker。暂存的后台标签仍会保留内存中的画面。
 - 前台初始化限时 12 秒，每项解析请求限时 5 秒。页面隐藏时暂停计时。错误或超时后销毁故障视图，用户可重试。不会重放输入或终止 HC 进程。Worker 是响应性隔离机制，同源页面之间仍共享信任边界。
 
+## 触屏滚动和启动绘制
+
+- 普通终端的滚动距离按历史长度增量加本次回收行数计算。读取 Worker 返回值时使用手势的最新位置。阅读期间在内存中暂存最多三份旧历史，按单元格缓冲区合计上限 6 MiB 淘汰，回到底部即释放。历史容量有限，早于保留范围的行无法恢复。
+- 触摸开始时读取本站点已保存的偏好。普通终端拖动和惯性共用 historySpeed，全屏触摸使用 tuiSpeed 和 tuiImmediate，鼠标与触控板使用 wheelSpeed。三种倍率独立，范围 0.25× 至 4×，默认 1×。
+- 全屏程序开启 SGR 鼠标跟踪时，竖向拖动或换向达到 8 个 CSS 像素就发送一个滚轮刻度。默认每两行高度对应一个刻度，同向发送间隔至少 30 毫秒，距离和间隔均除以全屏倍率。「优先响应」将起步和换向门槛降低到 6 个 CSS 像素并取消间隔。每次触摸移动最多发送一次，保留不足一刻度的余量，松手不补发。远端程序决定每刻度滚动距离，网络往返和重绘耗时仍影响画面响应。
+- `ui/appearance.js` 在样式加载前应用保存的主题和强调色。恢复标签必须在新工作区列表中核对终端身份。首次绘制前隐藏尚未初始化的布局，加载失败时显示工作区和错误提示。
+
 ## 设置、工作区与文件模块
 
 | 要调整的行为 | 实现位置 |
@@ -46,7 +53,7 @@ HC 回放可能不保留链接目标和软换行标记。独占一行且填满�
 
 常规构建直接使用 `ui/ghostty-web.js` 和 `ui/ghostty-vt.wasm`。首次打开终端时，工作区并行加载渲染页面和带资源版本的 WASM，优先使用流式编译。各标签共享编译后的模块，单独创建实例、内存、历史区和键盘编码器。请求失败会清空加载状态，点击重试即可重新加载。升级前已打开的旧页面仍可通过渲染页加载同源模块。
 
-更新终端引擎时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，用 `ReleaseSafe` 编译并去除调试信息，核对 JS 包装器、导入、导出和重绘测试后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
+更新终端引擎时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁、`history.patch` 和 `links.zig`，用 `ReleaseSafe` 编译并去除调试信息，核对 JS 包装器、导入、导出和重绘测试后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
 
 WASM 分配器可复用旧内存。`ReleaseSafe` 启用 Ghostty 在创建和扩容时清空屏幕页的逻辑。`ghostty/page-reuse.cjs` 反复滚入带链接和组合字符的内容，再检查整屏普通文字，独立进程超时会阻止构建和测试继续。更新 JS 包装器时核对 `KeyEncoder.encode` 的内存生命周期。当前版本保留 UTF-8 缓冲区直到按键编码完成，释放后不得再读取。运行 `node --test web-terminal/*.test.mjs` 覆盖软键盘与硬件快捷键。
 
@@ -97,9 +104,11 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - 用 `node web-terminal/batch-bench.cjs --keys "旧版.app" "dist/web/Amber Web.app"` 测单键回显。每版统计按键到画布绘出对应 PTY 字形、收到回包以及绘制阶段的分位数。可配合 `--plain` 或 `--mobile`。`--keys` 与 `--echo` 互斥。`AMBER_KEY_PACE` 设置按键基本间隔，默认 30 毫秒，每次另加 0 至 12 毫秒。`AMBER_KEY_HOLD` 指定按住时长，默认 0，不能超过基本间隔。见[测试结果](../design/web/README.md#080-按键回显)。
 
 - `node web-terminal/settings-check.cjs` 在桌面、手机、小屏和横屏下验证分类、搜索、拖动排序、快捷回复、保存与取消、通知和模拟软键盘高度。测试使用真实 Ghostty 历史区核对滚轮倍率和刷新后的行数，同时检查「关于」的版本复制、重试与许可加载。
+- `node web-terminal/login-check.cjs` 用合成票据验证登录资源边界、系统明暗、Android 扫码与同机路径、320px 核对码、横屏二维码和键盘焦点，不读取保存的工作区偏好。
+- `node web-terminal/search-check.cjs` 在桌面 1100px 和手机 361px 验证首页关注计数、320px 布局、实时匹配数量，以及工作区与设置搜索的输入法组合键、原生 cancel、正常 Enter 和抽屉关闭行为。合成组合键必须保留原生默认动作，普通 Enter 必须阻止重复激活。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestProjectFilesBrowser$' -v ./internal/desktop`，验证工作区起点、系统目录、链接、上传选目录、截图和迟到的上传结果。
 - `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
-- `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
+- `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面右键、键盘菜单、手机长按与滑动互斥、图标和状态灯、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
 - `node web-terminal/panes-check.cjs` 用真实渲染器和模拟会话验证分屏、拖拽、焦点与输入法、最大化、后台暂停、单个连接恢复、手机选择和宽度切换。
 - macOS 可用 `AMBER_ROUNDS=5 node web-terminal/panes-bench.cjs "/path/to/Amber Web.app/Contents/MacOS/AmberWeb"`，需要本机的 hc、Python 3 和 Playwright。使用临时 HOME、独立 HC 会话和四个伪终端，在相同程序中交替测试全速与分级调度。核对每路输出字节及画布像素，再记录绘制次数、解析和绘制总耗时，以及三路输出下的按键回显。此测试使用本机回环网络，计时截止于画布绘制。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。

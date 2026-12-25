@@ -8,9 +8,13 @@ window.keyTools=(()=>{
   const fn={del:'Del',Ins:'Ins',Home:'Home',End:'End',PgUp:'PgUp',PgDn:'PgDn'};
   for(let n=1;n<=12;n++)fn['F'+n]='F'+n;
   const label={...basic,...actions,...fn};
-  const config={keys:defaults,custom:[],noTap:true,attach:true,double:false,haptic:false,wheelSpeed:1,...read('tools',{})};
-  if(typeof config.wheelSpeed!=='number'||!Number.isInteger(config.wheelSpeed*4)||config.wheelSpeed<.25||config.wheelSpeed>4)
-    config.wheelSpeed=1;
+  const inputDefaults={noTap:true,attach:true,double:false,haptic:false,wheelSpeed:1,historySpeed:1,tuiSpeed:1,tuiImmediate:false};
+  const config={keys:defaults,custom:[],...inputDefaults,...read('tools',{})};
+  for(const key of ['wheelSpeed','historySpeed','tuiSpeed']){
+    const value=config[key];
+    if(typeof value!=='number'||!Number.isInteger(value*4)||value<.25||value>4)config[key]=inputDefaults[key];
+  }
+  config.tuiImmediate=config.tuiImmediate===true;
   const defaultReplies=['继续','好的','请先说明原因'];
   const history=new Map(),drafts=new Map();
   let target=null,mods=[false,false,false],lastTap=null,selectFileFor=null;
@@ -149,7 +153,6 @@ window.keyTools=(()=>{
   function page(title,back){
     set('keyTitle',title);
     body.replaceChildren();body.scrollTop=0;
-    get('manageKeys').hidden=!!back;
     get('backKeys').hidden=!back;get('backKeys').onclick=back||null;
     if(!sheet.open)sheet.showModal();
   }
@@ -190,9 +193,8 @@ window.keyTools=(()=>{
     if(past){
       body.append(option(texts.length?'清空历史':'暂无历史',()=>{history.delete(target);snippets(k)}));return;
     }
-    body.append(option('管理快捷回复',()=>window.amberSettings.open('input','repliesRow')));
+    if(!texts.length)body.append(node('p','暂无快捷回复，可在「设置 → 输入」中添加。'));
   }
-  get('manageKeys').onclick=()=>window.amberSettings.open('key');
   // All attachment sources use the same upload path. A transfer belongs
   // to one HC identity, not a tab index or whatever has focus on completion.
   const job=get('attachmentJob'),progress=get('attachmentProgress');
@@ -333,10 +335,11 @@ window.keyTools=(()=>{
   sync(current);
   return {sync,showDraft,placeDraft,receiveFiles,
     wheelSpeed:()=>config.wheelSpeed,
+    touchScroll:()=>({historySpeed:config.historySpeed,tuiSpeed:config.tuiSpeed,tuiImmediate:config.tuiImmediate}),
     // Live actions only see committed preferences. No executable button
     // handlers are exported to the settings editor.
     preferences:{
-      basic,actions,fn,modifiers,defaults,defaultReplies,
+      basic,actions,fn,modifiers,defaults,defaultReplies,inputDefaults,
       snapshot:()=>JSON.parse(JSON.stringify(config)),
       apply(next){Object.assign(config,next);sync(target)}
     },

@@ -246,6 +246,7 @@ func localConfig(bin, session string, port int) (*server, string, error) {
 type Listener struct {
 	Auth                        *access.Manager
 	Panes                       *PaneGroups
+	Workspaces                  *Workspaces
 	HC, Session, Peer, Releases string
 	Port                        int
 	Updates                     *update.Manager
@@ -270,6 +271,7 @@ func (o Listener) External(ctx context.Context, port int) (func() error, error) 
 	s.host = strings.TrimPrefix(o.Auth.Origin, "https://")
 	s.updates = o.Updates
 	s.panes = o.Panes
+	s.workspaces = o.Workspaces
 	if o.Releases != "" {
 		s.apps = o.Releases
 	}
@@ -324,6 +326,7 @@ func (o Listener) bind(ctx context.Context, network *meshnet.Network) (func() er
 	s.auth = o.Auth
 	s.updates = o.Updates
 	s.panes = o.Panes
+	s.workspaces = o.Workspaces
 	start, err := serveOn(ctx, s, lock, listener)
 	if err == nil && s.updates != nil {
 		s.updates.Ready()

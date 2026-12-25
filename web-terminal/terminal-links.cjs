@@ -201,7 +201,7 @@ async function pointers({page,frame,canvas,box,rows,point,click,wheel,output,dow
   assert.equal((await pixels(12)).blue,0);
 }
 
-async function touchCopy({page,cols,rows,point,wheel,output,at,frame}){
+async function touchCopy({page,cols,rows,point,wheel,output,at,frame,inputs}){
   const cdp=await page.context().newCDPSession(page);
   const finger=(type,x,y)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints:x?[{x,y}]:[]});
   const sheet=page.locator('.terminalCopy[open]');
@@ -216,9 +216,13 @@ async function touchCopy({page,cols,rows,point,wheel,output,at,frame}){
     await sheet.getByRole('button',{name:'复制选区'}).tap();
     return page.evaluate(()=>window.copiedTerminal);
   };
-  const hold=async row=>{
-    await finger('touchStart',...point(3,row));
-    try{await sheet.waitFor({timeout:1900})}finally{await finger('touchEnd')}
+  const open=async()=>{
+    await page.locator('#copyTerminal').tap();
+    await sheet.waitFor();
+  };
+  const selectLine=async row=>{
+    await open();
+    await page.touchscreen.tap(...point(7,row));
   };
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
     writeText:async text=>{window.copiedTerminal=text}
@@ -228,28 +232,37 @@ async function touchCopy({page,cols,rows,point,wheel,output,at,frame}){
   await page.locator('#copyTerminal').tap();
   assert.ok((await copy()).includes('中文 😀\n<b>text</b>'));
   await page.evaluate(()=>delete window.copiedTerminal);
-  await hold(1);
+  // Holding still past the old timer, browser context menu and release
+  // must all leave the terminal in reading mode.
+  await finger('touchStart',...point(3,1));
+  await page.waitForTimeout(550);
+  assert.equal(await sheet.count(),0);
+  await finger('touchEnd');
+  await page.waitForTimeout(75);
+  assert.equal(await sheet.count(),0);
+  assert.deepEqual(inputs,[]);
+  await selectLine(1);
   assert.equal(await marks.count(),1);
   assert.equal(await sheet.locator('b').count(),0);
   assert.equal(await page.evaluate(()=>window.copiedTerminal),undefined);
   await output(at(1,1)+'changed');
   await sheet.getByRole('button',{name:'复制选区'}).tap();
   assert.equal(await page.evaluate(()=>window.copiedTerminal),'中文 😀');
-  await hold(4);
+  await selectLine(4);
   assert.equal(await copy(),long);
+  await open();
   await finger('touchStart',...point(4,2));
-  await sheet.waitFor({timeout:1900});
   await finger('touchMove',...point(7,2));
   await page.waitForTimeout(90);
   await finger('touchEnd');
   assert.equal(await copy(),'text');
-  await hold(2);
+  await selectLine(2);
   await sheet.getByRole('button',{name:'全选'}).tap();
   assert.ok((await copy()).includes('<b>text</b>\n'+long));
-  await hold(4);
+  await selectLine(4);
   await drag(point(4,2),point(7,2));
   assert.equal(await copy(),'text');
-  await hold(2);
+  await selectLine(2);
   const handle=await sheet.locator('.copyHandle.end').boundingBox();
   const top=[handle.x+20,handle.y+20];
   await drag(top,[top[0]-(point(11,2)[0]-point(7,2)[0]),top[1]]);
@@ -257,9 +270,9 @@ async function touchCopy({page,cols,rows,point,wheel,output,at,frame}){
   await output(at(1,rows)+'\r\n'.repeat(3));
   await wheel(-3);
   await frame.locator('#latest').waitFor();
-  await hold(2);
+  await selectLine(2);
   assert.equal(await copy(),'<b>text</b>');
-  await hold(2);
+  await selectLine(2);
   await sheet.getByRole('button',{name:'取消'}).tap();
   await finger('touchStart',...point(3,2));
   await finger('touchMove',...point(3,4));

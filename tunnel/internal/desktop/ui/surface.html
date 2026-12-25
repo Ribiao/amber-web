@@ -10,7 +10,8 @@ body{margin:0;position:fixed;inset:0;background:#121619;color:#edece9;display:fl
 #term{position:relative;outline:0;caret-color:transparent;touch-action:none;flex:1;min-height:0;margin:4px 5px 0 9px;overflow:hidden}
 #term::after{content:"";position:absolute;right:3px;top:var(--thumb-pos,0%);transform:translateY(calc(0% - var(--thumb-pos,0%)));height:var(--thumb-size,0px);width:3px;border-radius:2px;background:#c5d0d666;pointer-events:none}
 #term canvas{display:block;touch-action:none;cursor:text}
-#term:empty::before{content:"正在加载 Ghostty…";position:absolute;top:44%;width:100%;text-align:center;color:#dbb994}
+#term:empty::before{content:"正在加载 Ghostty…";position:absolute;top:44%;width:100%;text-align:center;color:#dbb994;animation:delayedLoad .12s .5s backwards}
+@keyframes delayedLoad{from{opacity:0}to{opacity:1}}
 [hidden],.unfocusedPane #dock{display:none!important}
 /* The control strip owns the anchor. Opening a tray never moves a control
    under the user's thumb or replaces it with a terminal key. */
@@ -23,7 +24,9 @@ button svg{pointer-events:none;flex:none}
    before, during and after the reveal. Nothing on the PTY grid is resized. */
 #dock nav{width:100%}
 #access{position:relative;height:48px;display:flex;align-items:center;justify-content:flex-end;color:var(--ink)}
-#access::before{content:"";position:absolute;inset:-48px 0 0;border-radius:24px;pointer-events:none}
+/* Keep the animated shell on its own layer. WebView can clip its edges
+   when the canvas beneath it repaints during expansion. */
+#access::before{content:"";position:absolute;inset:-48px 0 0;border-radius:24px;pointer-events:none;transform:translateZ(0);z-index:-1}
 #dock[data-below=true] #access::before{inset:0 0 -48px}
 #dock[data-side=left]{left:6px;right:auto}
 #dock[data-side=left] #access{flex-direction:row-reverse}
@@ -42,7 +45,8 @@ button svg{pointer-events:none;flex:none}
 #main::after{content:"";position:absolute;bottom:0;left:14px;right:14px;height:1px;background:#d4e7f01c}
 #dock[data-below=true] #main::after{top:0;bottom:auto}
 #access #enter{color:var(--ink)}
-#access button:is(#enter,#back,#ctrl)::after{top:7px;right:6px}
+#access button:is(#enter,#ctrl,#shift)::after{top:6px;right:5px}
+#main button{padding:0}
 #access #grip svg{stroke-width:2.2}
 #dock[data-moving=true] #grip::before{background:#ffbf7054}
 #access #grip{flex:0 0 48px;height:48px;color:var(--warm);cursor:grab;pointer-events:auto}
@@ -91,7 +95,8 @@ button svg{pointer-events:none;flex:none}
 #variants button{color:#ffce90;font-size:14px;height:46px;touch-action:none}
 #alpha .row:last-child button:nth-last-child(-n+2){font-size:13px;color:#d1dbe3}
 #dock button:active{filter:brightness(1.32)}
-#dock #ctrl[aria-pressed=true],#dock #tools button:not(.page)[aria-pressed=true],#dock #variants [data-picked=true]{background:var(--selected);color:var(--warm);box-shadow:inset 0 0 0 1px #ffca8470}
+#dock #main button[aria-pressed=true],#dock #tools button:not(.page)[aria-pressed=true],#dock #variants [data-picked=true]{background:var(--selected);color:var(--warm);box-shadow:inset 0 0 0 1px #ffca8470}
+#access #main button[aria-pressed=true]::before{background:transparent}
 
 #dock[data-compact=true] .row button{height:37px}
 #dock[data-short=true] #edit,#dock[data-short=true] #variants{flex:none;overflow:visible}
@@ -126,6 +131,10 @@ html:not(.touch) #dock[data-parked=true]:not([data-moving=true]) #access:not(:ho
 html:not(.touch) #dock[data-parked=true] #grip::before{box-shadow:none}
 html:not(.touch) #dock #access button[aria-pressed=true]{color:var(--warm)}
 html:not(.touch) #term{margin:10px 6px 6px 16px}
+@media(pointer:coarse){
+  #dock[data-parked=true] #access::before{background:#152029a8}
+  #dock[data-parked=true]:not([data-moving=true]) #grip::before{background:#ffbf7012}
+}
 </style>
 </head>
 <body>
@@ -139,6 +148,7 @@ html:not(.touch) #term{margin:10px 6px 6px 16px}
 <button data-variants="" data-key="esc">Esc</button>
 <button data-variants="" data-key="tab">Tab</button>
 <button data-variants="" id="ctrl" aria-label="Ctrl 组合键" aria-pressed="false">Ctrl</button>
+<button data-variants="" id="shift" aria-label="Shift 组合键" aria-pressed="false">Shift</button>
 <button class="arrow" data-key="left" aria-label="向左"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
 <button class="arrow" data-key="up" aria-label="向上"><svg viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button>
 <button class="arrow" data-key="down" aria-label="向下"><svg viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></button>
@@ -165,11 +175,10 @@ html:not(.touch) #term{margin:10px 6px 6px 16px}
 <section id="edit" aria-label="组合键" hidden>
 <div class="row" id="tools">
 <button id="alt" aria-pressed="false">Alt</button>
-<button id="shift" aria-pressed="false">Shift</button>
 <button id="letters" class="page" aria-pressed="true">ABC</button>
 <button id="numbers" class="page" aria-pressed="false">123</button>
 <button id="functions" class="page" aria-pressed="false">Fn</button>
-<button id="shortcuts" class="page" aria-pressed="false">快捷</button>
+<button id="shortcuts" class="page" aria-pressed="false">组合</button>
 </div>
 <div id="alpha">
 <div class="row"><button data-key="KeyQ">Q</button><button data-key="KeyW">W</button><button data-key="KeyE">E</button><button data-key="KeyR">R</button><button data-key="KeyT">T</button><button data-key="KeyY">Y</button><button data-key="KeyU">U</button><button data-key="KeyI">I</button><button data-key="KeyO">O</button><button data-key="KeyP">P</button></div>

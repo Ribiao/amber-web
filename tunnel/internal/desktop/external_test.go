@@ -33,7 +33,7 @@ func TestExternalBoundaries(t *testing.T) {
 			t.Errorf("missing login resource %s", path)
 		}
 	}
-	for _, path := range []string{"/access.js", "/terminal-copy.js", "/events", "/attach", "/updates", "/api", "/files", "/upload", "/download", "/pdf", "/workspace/files", "/workspace/directories", "/version.json", "/surface", "/app.js", "/vt-client.js", "/vt-worker.js"} {
+	for _, path := range []string{"/agent-antigravity.png", "/agent-codex.png", "/access.js", "/terminal-copy.js", "/events", "/attach", "/updates", "/api", "/files", "/upload", "/download", "/pdf", "/workspace/files", "/workspace/directories", "/version.json", "/surface", "/app.js", "/appearance.js", "/vt-client.js", "/vt-worker.js"} {
 		if status := request(path, s.host, loopback, m.Origin, "https"); status != 401 {
 			t.Errorf("%s %d", path, status)
 		}

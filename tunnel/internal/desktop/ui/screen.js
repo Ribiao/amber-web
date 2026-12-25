@@ -648,8 +648,18 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     button.onmousedown = e => e.preventDefault();
     button.onclick = () => { click(); arm(); };
     if (['draft','mouse','direct','layer'].includes(id)) movable(button, button.onclick);
-    else if (id !== 'ctrl') bindPress(button);
+    else if (options[id]) variantsFor(button, id);
+    else bindPress(button);
   }
+  // Modifiers and ordinary keys share the same hold / slide gesture.
+  const options = {
+    ctrl: ['C','Z','D','R','L','W','U'].map(letter => ['⌃' + letter,'Key' + letter, true]),
+    shift: [['←','left'],['↑','up'],['↓','down'],['→','right'],['Tab','tab'],['↵','enter']]
+      .map(([label,key]) => ['⇧'+label,key,false,false,true]),
+    esc: [['Esc','esc'],['⌃C','cancel'],['⌃Z','KeyZ',true],['Alt ←','left',false,true],['Alt →','right',false,true]],
+    tab: [['⇧ Tab','reverse'],['Ctrl Tab','tab',true],['Ctrl ⇧ Tab','tab',true,false,true]],
+    enter: [['⇧ ↵','enter',false,false,true],['Alt ↵','enter',false,true],['Ctrl ↵','enter',true],['⌃J','KeyJ',true]]
+  };
   action('draft', openDraft);
   action('mouse', () => {
     fold();
@@ -663,13 +673,15 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
   });
   action('layer', () => panel(!popup));
   action('direct', () => { panel(false); openKeyboard(); });
-  action('ctrl', () => {
+  function toggleModifier(id) {
     if (!variants.hidden) panel(false);
     if (edit.hidden && !direct) panel(true, true);
-    modifiers(!ctrl, alt, shift);
-  });
+    modifiers(id === 'ctrl' ? !ctrl : ctrl, alt, id === 'shift' ? !shift : shift);
+    if (single && !modified()) panel(false);
+  }
+  action('ctrl', () => toggleModifier('ctrl'));
   action('alt', () => modifiers(ctrl, !alt, shift));
-  action('shift', () => modifiers(ctrl, alt, !shift));
+  action('shift', () => toggleModifier('shift'));
   for (const id of Object.keys(pages)) action(id, () => page(direct && !byId(pages[id]).hidden ? null : id));
 
   function press(name, hold, explicit) {
@@ -710,12 +722,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
   // A second gesture path for common chords, without opening another keyboard.
   // A short tap commits only on release. Holding opens a choice strip. A slide
   // selects on release inside the actual button, otherwise nothing is sent.
-  const options = {
-    ctrl: ['C','Z','D','R','L','W','U'].map(letter => ['⌃' + letter,'Key' + letter, true]),
-    esc: [['Esc','esc'],['⌃C','cancel'],['⌃Z','KeyZ',true],['Alt ←','left',false,true],['Alt →','right',false,true]],
-    tab: [['⇧ Tab','reverse'],['Ctrl Tab','tab',true],['Ctrl ⇧ Tab','tab',true,false,true]],
-    enter: [['⇧ ↵','enter',false,false,true],['Alt ↵','enter',false,true],['Ctrl ↵','enter',true],['⌃J','KeyJ',true]]
-  };
   function selectOption(option) {
     const [, name, c = false, a = false, s = false] = option;
     press(name, false, [c, a, s]);
@@ -808,7 +814,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         if (gesture !== g || document.hidden) return;
         g.repeated = true;
         press(repeatKey, true);
-        // One-shot Ctrl closes the palette, but this finger still owns repeat.
+        // A one-shot chord closes the palette, but this finger still owns repeat.
         gesture = g;
       }, 430);
     };
@@ -828,7 +834,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     if (options[key]) variantsFor(button, key);
     else bindPress(button, ['back','left','right','up','down'].includes(key) ? key : null);
   }
-  variantsFor(byId('ctrl'), 'ctrl');
   // Taps commit only on release. A hold explicitly transfers this pointer
   // to positioning, so releasing after a drag can never send a key.
   function movable(button, tap) {
@@ -901,7 +906,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     showHint('下一次轻点发送右键，随后恢复左键');
   });
   // Host actions share the same tap, hold-to-drag and cancellation rules.
-  window.amberTerminal.bindDock?.(movable);
+  window.amberTerminal.bindDock?.(movable, bindPress);
   dock.addEventListener('pointerdown', () => clearTimeout(idle), true);
   dock.addEventListener('pointerup', arm, true);
   dock.addEventListener('pointercancel', arm, true);
@@ -1389,12 +1394,10 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         function commit(){
           invalidate();
           writing=true;
-          if (offset > 0 && !alternate() && (!remote || term.getViewportY()===offset)) {
+          if (!remote && offset > 0 && !alternate()) {
             const added = term.getScrollbackLength() - history;
             term.scrollToLine(offset + Math.max(0, added));
           }
-          if(remote && term.getViewportY()>term.getScrollbackLength())
-            term.scrollToLine(term.getScrollbackLength());
           writing = false;
           selectionAnchor?.output();
           panel.mouseState();
@@ -1523,7 +1526,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (term.getViewportY() > 0) term.scrollToBottom();
     }
     term.onScroll(() => {
-      if (writing) return;
+      if (!term.getViewportY()) remote?.releasePrefix();
+      if (writing || remote?.adjusting) return;
       window.amberTerminal.gesture?.();
       panel.mouseState();
       indicator();
@@ -1668,12 +1672,11 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       // Keep the desktop context menu. Only the explicit mobile mouse
       // mode owns the secondary button of an attached physical mouse.
       canvas.addEventListener('contextmenu', e => {
-        if (!drag?.press && (!window.amberTerminal.touchMode || !panel.mouseState() || term.getViewportY())) return;
+        const touch = drag || e.pointerType === 'touch' || e.sourceCapabilities?.firesTouchEvents;
+        if (!touch && (!window.amberTerminal.touchMode || !panel.mouseState() || term.getViewportY())) return;
         e.preventDefault();
         e.stopImmediatePropagation();
-        // Android may recognize a long press before the JS timer fires.
-        if (drag?.press?.cell && (e.pointerType==='touch' || e.sourceCapabilities?.firesTouchEvents))
-          offerCopy(drag);
+        if (drag) drag.noTap = true;
       }, true);
       function finishClick(e) {
         const p = press;
@@ -1716,49 +1719,24 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         if (!stopped) showHint(copied ? '已复制选区' : '自动复制受限，请使用浏览器的复制命令');
       };
     }
-    // A canvas has no native text selection. A stationary hold takes one
-    // snapshot of the visible rows, without entering terminal mouse mode.
-    const holdDelay = 400;
-    let hold,extendCopy;
-    function offerCopy(d) {
-      if (drag !== d || d.held || d.moved || d.image || d.mouse?.button === 2 ||
-          stopped || document.hidden || alternate() !== d.alt) return;
-      // A streaming terminal may have scrolled while the finger stayed put.
-      // Copy what is visible now. Keep the stricter checks for live clicks.
-      const cell = mouseCell({clientX:d.x,clientY:d.start});
-      if (!cell || !window.amberTerminal.copyAt) return;
-      d.held = true;
-      extendCopy = window.amberTerminal.copyAt(term,Number(cell.split(';')[1])-1,Number(cell.split(';')[0])-1);
-    }
     el.addEventListener('touchstart', e => {
-      clearTimeout(hold);
-      extendCopy?.();
-      extendCopy = null;
       const consumed = panel.busy() || !!frame;
       const dismissed = panel.dismiss();
       stopFling();
       const t = e.touches[0];
+      // Keep the same sensitivity until release, even across a preference update.
+      const {historySpeed=1,tuiSpeed=1,tuiImmediate=false} = window.amberTerminal.touchScroll?.() ?? {};
       drag = e.touches.length === 1 ? {
-        // Stopping inertia and clearing a pending chord consume a short
-        // tap only. A deliberate hold still belongs to the visible grid.
         press: pressAt(t), consumed,
         image: graphics?.hit(t),
         mouse: panel.mouseState(), dismissed,
         start: t.clientY, last: t.clientY, x: t.clientX, time: e.timeStamp,
+        historySpeed, tuiSpeed, wheelStart: tuiImmediate ? 6 : 8,
+        wheelInterval: tuiImmediate ? 0 : 30 / tuiSpeed,
         speed: 0, carry: 0, moved: false, alt: alternate(), h: term.renderer.getMetrics().height || 18
       } : null;
-      if (drag?.press?.cell && window.amberTerminal.copyAt)
-        hold = setTimeout(offerCopy,holdDelay,drag);
     }, {capture:true, passive:true});
     el.addEventListener('touchmove', e => {
-      // The original finger remains captured by the iframe after the
-      // selection layer opens. Let it extend the range until release.
-      if (extendCopy && e.touches.length===1) {
-        e.preventDefault();
-        e.stopPropagation();
-        extendCopy(e.touches[0]);
-        return;
-      }
       const d = drag;
       if (!d || e.touches.length !== 1 || alternate() !== d.alt) { drag = null; return; }
       const t = e.touches[0];
@@ -1766,37 +1744,52 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       // a link tap or a remote mouse click when the finger returns.
       const distance = Math.hypot(t.clientY-d.start,t.clientX-d.x);
       if (distance >= 5) d.noTap = true;
-      if (d.held || !d.moved && distance < 12) return;
-      clearTimeout(hold);
+      if (!d.moved && (d.alt ? Math.abs(t.clientY-d.start) < d.wheelStart : distance < 12)) return;
       d.moved = true;
       e.preventDefault();
       e.stopPropagation();
       const delta = t.clientY - d.last;
+      if (d.alt) {
+        // Keep the turning point through small tremors. A deliberate
+        // reversal should respond as quickly as the start of a drag.
+        if (!delta) return;
+        const direction = Math.sign(delta);
+        if (direction !== d.direction) {
+          if (Math.abs(delta) < d.wheelStart) return;
+          d.direction = direction;
+          d.carry = 0;
+          d.lastReport = undefined;
+        }
+        d.last = t.clientY;
+        d.carry += Math.abs(delta);
+        const step = 2 * d.h / d.tuiSpeed;
+        const threshold = d.lastReport === undefined ? d.wheelStart : step;
+        if (d.carry < threshold || (d.lastReport !== undefined && e.timeStamp - d.lastReport < d.wheelInterval)) return;
+        // TUIs can accelerate wheel input. Preserve fractional travel, but
+        // drop excess whole notches instead of replaying a burst on redraw.
+        d.carry = (d.carry - threshold) % step;
+        if (mouseWheel(t, -direction, 1)) d.lastReport = e.timeStamp;
+        else if (!d.notified) {
+          d.notified = true;
+          showHint('当前程序没有开启滚轮滚动');
+        }
+        return;
+      }
       const dt = Math.max(5, e.timeStamp - d.time);
       d.speed = Math.max(-3.5, Math.min(3.5, .4 * d.speed + .6 * delta / dt));
       d.time = e.timeStamp;
       d.last = t.clientY;
-      d.carry += delta * (d.alt ? 1 : 1.25);
+      d.carry += delta * 1.25 * d.historySpeed;
       const lines = Math.trunc(d.carry / d.h);
       if (!lines) return;
       d.carry -= lines * d.h;
-      if (d.alt) {
-        if (!mouseWheel(t, -lines) && !d.notified) {
-          d.notified = true;
-          showHint('当前程序没有开启滚轮滚动');
-        }
-      } else if (!term.getScrollbackLength()) {
+      if (!term.getScrollbackLength()) {
         if (!d.notified) showHint('还没有可滚动的历史');
         d.notified = true;
       } else move(lines);
     }, {capture:true, passive:false});
     el.addEventListener('touchend', e => {
-      clearTimeout(hold);
       const d = drag;
-      // A busy renderer can deliver touchend before a due timer runs.
-      if (d?.press?.cell && e.timeStamp-d.time >= holdDelay) offerCopy(d);
-      extendCopy?.();
-      extendCopy = null;
       drag = null;
       // Also consume long presses, interrupted flings and multi-touch
       // endings before they reach Ghostty's unconditional touchend focus.
@@ -1805,7 +1798,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       const mouse = panel.mouseState();
       panel.clearRight();
       const up = e.changedTouches?.[0];
-      if (d?.press && !d.consumed && !d.held && !d.noTap && d.mouse === mouse && !d.moved && up && e.timeStamp-d.time < 350 &&
+      if (d?.press && !d.consumed && !d.noTap && d.mouse === mouse && !d.moved && up && e.timeStamp-d.time < 350 &&
           Math.hypot(up.clientX-d.x,up.clientY-d.start)<5 && sameCell(d.press,up)) {
         // An explicitly armed right click is never a local activation.
         if (mouse?.button === 2) return sendClick(d.press.cell, 2);
@@ -1821,9 +1814,9 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
           window.amberTerminal.tap?.({x:d.x,y:d.start,time:d.time});
         }
       }
-      if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed, d.h);
+      if (d?.moved && !d.alt && e.timeStamp - d.time < 95 && Math.abs(d.speed) > .24) fling(d.speed * d.historySpeed, d.h);
     }, {capture:true, passive:false});
-    el.addEventListener('touchcancel', () => { clearTimeout(hold); extendCopy?.(); extendCopy = drag = null; panel.clearRight(); stopFling(); }, true);
+    el.addEventListener('touchcancel', () => { drag = null; panel.clearRight(); stopFling(); }, true);
 
     function openKeyboard() {
       if (!ready || stopped || document.hidden || document.getElementById('kitty-preview')?.open) return;
@@ -1961,7 +1954,6 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       panel.reset();
       clearTimeout(hintTimer);
       observer.disconnect();
-      clearTimeout(hold);
       graphics?.dispose();
       term.dispose();
     }, {once:true});

@@ -177,21 +177,20 @@ function targetAt(term,col,row){
   const review=single&&splitDownload(term,history,absoluteRow,text,hit,href);
   return review?{href:review,review:true}:href?{href}:{text,hit};
 }
+function copyVisible(term){
+  if(!owner.copyText)return owner.warn?.('请重新加载网页以使用复制功能');
+  const first=term.getScrollbackLength()-Math.floor(term.getViewportY());
+  const glyphs=[];
+  try{
+    const {text}=terminalTextRange(term,{absoluteRow:first,col:0},
+      {absoluteRow:first+term.rows-1,col:term.cols-1},null,glyphs);
+    return owner.copyText(text,null,{glyphs,cols:term.cols,rows:term.rows,
+      canvas:term.renderer.getCanvas()});
+  }catch{owner.warn('无法读取屏幕，请重新加载网页后再试')}
+}
 window.amberTerminal = {
   isLink(term,col,row){
     return !!owner.openLink&&!!targetAt(term,col,row)?.href;
-  },
-  copyAt(term,row,col=0){
-    if(!owner.copyText)return owner.warn?.('请重新加载网页以使用复制功能');
-    const first=term.getScrollbackLength()-Math.floor(term.getViewportY());
-    const point=row==null?null:{absoluteRow:first+row,col};
-    const glyphs=[];
-    try{
-      const {text,hit}=terminalTextRange(term,{absoluteRow:first,col:0},
-        {absoluteRow:first+term.rows-1,col:term.cols-1},point,glyphs);
-      return owner.copyText(text,hit<0?null:hit,{glyphs,cols:term.cols,rows:term.rows,
-        canvas:term.renderer.getCanvas(),row,col});
-    }catch{owner.warn('无法读取屏幕，请重新加载网页后再试')}
   },
   activateAt(term,col,row){
     const target=targetAt(term,col,row);
@@ -212,12 +211,13 @@ window.amberTerminal = {
   pictures:owner.pictures,
   active:owner.active,
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,
+  touchScroll:()=>owner.tools?.()?.touchScroll?.(),
   afterPreview:()=>owner.focus?.(),
   beforePaint() { owner.beforePaint?.(); },
   afterPaint:owner.afterPaint,
   gesture:owner.gesture,
   postMessage(data) { owner.message(JSON.parse(data)); },
-  bindDock(movable) {
+  bindDock(movable, bindPress) {
     // A tab left open across a Web upgrade can still own the old header.
     if(!owner.tools()?.settings)return;
     if(!touchMode && owner.tools().desktopButtons){
@@ -231,20 +231,22 @@ window.amberTerminal = {
     }
     const button=document.createElement('button');
     button.type='button';
-    button.id='keySettings';
-    button.title='快捷操作';
+    button.id='keyActions';
+    button.title='常用快捷操作';
+    button.textContent='常用';
     button.setAttribute('aria-label',button.title);
     button.setAttribute('aria-haspopup','dialog');
-    button.innerHTML='<svg viewBox="0 0 24 24"><path stroke-width="3.2" stroke-linecap="round" d="M5 12h.2M12 12h.2M19 12h.2"/></svg>';
-    document.getElementById('actions').append(button);
-    movable(button,()=>{
+    document.getElementById('tools').append(button);
+    button.onmousedown=e=>e.preventDefault();
+    button.onclick=()=>{
       window.closeTerminalEditor();
       window.dismissKeyPanel();
       owner.tools()?.settings(owner);
-    });
+    };
+    bindPress(button);
   },
   bindDesktop(term, input, openKeyboard) {
-    owner.copyVisible=()=>window.amberTerminal.copyAt(term);
+    owner.copyVisible=()=>copyVisible(term);
     const keys=terminalKeys(term,window.GhosttyWeb.KeyEncoderOption);
     owner.encode=(code,mods)=>keys.encode(code,...mods);
     owner.typeText=text=>{if(owner.active())input(text)};
@@ -264,8 +266,8 @@ window.amberTerminal = {
     document.addEventListener('mouseup',()=>requestAnimationFrame(owner.focus),true);
     // Floating controls commit on pointerup. Without cancelling the
     // compatibility tap, Android retargets a second click to the *new*
-    // draft underneath, sometimes blurring the IME or hitting Send.
-    if(touchMode)document.getElementById('access').addEventListener('touchend',e=>{
+    // draft or shortcut sheet underneath. Cover the tray as well as the strip.
+    document.getElementById('dock').addEventListener('touchend',e=>{
       if(e.cancelable)e.preventDefault();
     },{passive:false});
     const el=document.getElementById('term');

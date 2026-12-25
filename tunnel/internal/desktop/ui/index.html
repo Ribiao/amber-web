@@ -4,12 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="amber-surface" content="terminal-v1">
+  <meta name="color-scheme" content="light dark">
   <title>Amber · 工作区</title>
+  <script src="appearance.js"></script>
   <link rel="icon" href="/amber.svg">
   <link rel="stylesheet" href="app.css"><link rel="stylesheet" href="keys.css"><link rel="stylesheet" href="files.css">
   <link rel="stylesheet" href="folders.css"><link rel="stylesheet" href="settings.css"><link rel="stylesheet" href="panes.css">
 </head>
-<body>
+<body data-starting>
 <dialog id="drawer" aria-label="工作区导航"></dialog>
 <aside id="navigation" aria-label="工作区导航">
   <header>
@@ -18,9 +20,9 @@
     <button id="searchBtn" title="搜索终端 (⌘ K)" data-icon="search"></button>
     <button id="collapse" title="收起侧栏" data-icon="panel"></button>
   </header>
-  <div class="search" id="searchBox" hidden><span data-icon="search"></span><input id="filter" placeholder="搜索工作区、终端或目录" aria-label="搜索终端" autocomplete="off"><button id="clear" title="关闭搜索" data-icon="close"></button></div>
+  <div class="search" id="searchBox" hidden><span data-icon="search"></span><input id="filter" placeholder="搜索工作区、终端或目录" aria-label="搜索工作区、终端或目录" aria-describedby="searchCount" autocomplete="off"><span id="searchCount" role="status" aria-live="polite" hidden></span><button id="clear" title="清除搜索并关闭" data-icon="close"></button></div>
   <div class="navHeading"><span>工作区</span><span id="count"></span><div class="spacer"></div><button id="refresh" title="刷新终端" data-icon="refresh"></button></div>
-  <div id="spaceScroll"><nav id="spaces" aria-label="工作区"></nav><button id="newSpace" data-icon="plus">新建工作区</button></div>
+  <div id="spaceScroll"><nav id="spaces" aria-label="工作区"></nav><button id="newSpace" data-icon="plus">新建工作区</button><button id="importGroups" data-icon="download" hidden>导入本机分组</button></div>
   <section id="agents">
     <div id="split" role="separator" aria-label="调整 Agent 列表高度" aria-orientation="horizontal" tabindex="0"></div>
     <div class="listHead"><button id="agentToggle" data-icon="down" aria-expanded="true">Agent <span id="agentCount"></span></button><button id="sortAgents" title="切换 Agent 排序" data-icon="sort"></button></div>
@@ -36,18 +38,16 @@
 </aside>
 <main>
   <header>
-    <button id="toggle" aria-controls="navigation" aria-haspopup="dialog" data-icon="panel" title="展开侧栏"></button>
+    <button id="toggle" aria-controls="navigation" aria-haspopup="dialog" data-icon="menu" title="展开侧栏"></button>
     <nav id="tabs" aria-label="工作区标签"></nav>
-    <button id="add" data-icon="plus" title="新建终端"></button>
-    <div class="spacer"></div>
-    <button id="copyTerminal" data-icon="copy" title="复制终端文字" aria-haspopup="dialog">复制</button>
+    <button id="copyTerminal" data-icon="copy" title="复制终端文字" aria-haspopup="dialog"></button>
     <button id="paneSplit" data-icon="splitRight" aria-haspopup="dialog" aria-controls="tabMenu" title="拆分终端" hidden>分屏</button>
     <button id="paneRestore" data-icon="restorePane" title="还原分屏" hidden>还原分屏</button>
   </header>
   <section id="stage">
     <div id="home">
       <div class="homeHeading">
-        <button id="spacePicker" aria-controls="navigation" aria-haspopup="dialog" data-icon="panel" title="切换工作区"></button>
+        <button id="spacePicker" aria-controls="navigation" aria-haspopup="dialog" data-icon="menu" title="切换工作区"></button>
         <h1 id="welcome" class="clip">工作区</h1>
         <span id="homeSignal" class="badge" role="status">正在连接</span>
         <button id="homeSearch" title="搜索工作区和终端" data-icon="search"></button>
@@ -57,7 +57,7 @@
         <button id="homeFiles" data-icon="folder">浏览文件</button>
       </div>
       <div class="sectionHeading">
-        <h2>终端</h2><span id="homeCount" hidden></span>
+        <h2>终端</h2><span id="homeCount" hidden></span><span id="homeAttention" class="attention" hidden></span>
         <div class="spacer"></div>
         <button id="homeRefresh" title="刷新列表" data-icon="refresh"></button>
       </div>
@@ -111,6 +111,13 @@
   </div>
   <div id="prefContent">
     <section id="appearancePanel" role="tabpanel" aria-labelledby="appearancePrefs">
+      <div class="prefCard" id="machineCard" hidden>
+        <div class="prefBlock" id="machineRow">
+          <label for="machineName" class="prefLabel" data-icon="monitor">服务器名称</label>
+          <input type="text" id="machineName" maxlength="60" placeholder="留空使用默认标题" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="machineNameHint">
+          <small id="machineNameHint">所有已授权设备共享此名称。留空恢复默认。</small>
+        </div>
+      </div>
       <div class="prefCard">
         <div class="prefRow" id="modeRow">
           <span class="prefLabel" data-icon="sun">界面主题</span>
@@ -145,18 +152,21 @@
       <p class="prefHint">界面配色不改变终端程序的颜色。字号仅在保存后应用。</p>
     </section>
     <section id="inputPanel" role="tabpanel" aria-labelledby="inputPrefs" hidden>
+      <div class="prefCard" id="touchScrollCard" hidden>
+        <div id="tuiRow" class="prefBlock">
+          <small id="tuiHint">在 Kimi、Codex 等全屏程序中滑动查看对话。</small>
+        </div>
+        <label class="prefRow" id="immediateRow">
+          <span class="prefLabel" data-icon="agent"><span>优先响应<small>全屏滑动更灵敏，可能增加流量。</small></span></span>
+          <input type="checkbox" id="prefImmediate" role="switch">
+        </label>
+        <div id="historyRow" class="prefBlock">
+          <small id="historyHint">调整普通终端的拖动速度和松手后的滑行距离。</small>
+        </div>
+      </div>
       <div class="prefCard">
         <div id="wheelRow" class="prefBlock">
-          <div class="prefLine">
-            <label for="wheelSpeed" class="prefLabel" data-icon="mouse">滚轮速度</label>
-            <output id="wheelValue" for="wheelSpeed"></output>
-          </div>
-          <div class="wheelControl">
-            <button id="wheelSlower" title="降低滚轮速度" data-icon="minus"></button>
-            <input type="range" id="wheelSpeed" min="0.25" max="4" step="0.25" value="1" aria-describedby="wheelHint">
-            <button id="wheelFaster" title="提高滚轮速度" data-icon="plus"></button>
-          </div>
-          <small id="wheelHint">调节终端内的鼠标滚轮和触控板速度，手指滑屏不受影响。</small>
+          <small id="wheelHint">只影响终端内的鼠标滚轮和触控板。</small>
         </div>
         <label class="prefRow" id="attachRow"><span class="prefLabel" data-icon="clip">输入框显示附件按钮</span><input type="checkbox" id="prefAttach" role="switch"></label>
         <label class="prefRow" id="tapRow"><span class="prefLabel" data-icon="keyboard">轻点终端唤起键盘</span><input type="checkbox" id="prefTap" role="switch"></label>
@@ -253,7 +263,7 @@
       <div class="prefCard" id="privacyRow">
         <div class="prefBlock">
           <h3>数据存储</h3>
-          <small>此浏览器保存工作区设置、分屏比例、常用按键和快捷回复。分屏记录在服务器上仅保存同组终端的标识和顺序，方便其他设备切换。粘贴到终端的截图保存在项目的 <code>.amber/screenshots/</code> 目录。</small>
+          <small>服务器保存机器名、工作区名称、终端分组和分屏成员顺序。终端按地址和创建时间区分。起始目录设置、终端别名、分屏比例、常用按键和快捷回复留在此浏览器。粘贴到终端的截图保存在项目的 <code>.amber/screenshots/</code> 目录。</small>
         </div>
       </div>
       <div id="licenseRow">
@@ -325,7 +335,7 @@
   <progress id="attachmentProgress" max="100" aria-label="附件上传进度"></progress>
   <button id="cancelAttachment" type="button">取消</button>
 </div>
-<dialog id="sheet" aria-labelledby="keyTitle"><div class="sheetHead"><button id="backKeys" title="返回" data-icon="left"></button><h2 id="keyTitle"></h2><button id="manageKeys" data-icon="gear" aria-haspopup="dialog">编辑常用按键</button><button id="closeKeys" title="关闭" data-icon="close"></button></div><div id="keyBody"></div></dialog>
+<dialog id="sheet" aria-labelledby="keyTitle"><div class="sheetHead"><button id="backKeys" title="返回" data-icon="left"></button><h2 id="keyTitle"></h2><button id="closeKeys" title="关闭" data-icon="close"></button></div><div id="keyBody"></div></dialog>
 <dialog id="imageView" aria-labelledby="imageTitle">
   <div class="previewHead">
     <span class="clip" id="imageTitle"></span>
