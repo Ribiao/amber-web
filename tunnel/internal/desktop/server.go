@@ -70,6 +70,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		connect = s.origin(host) + "/ghostty-vt.wasm"
 	}
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src "+connect+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
+	// Opaque frames receive only the explicitly opened file over a private port.
+	switch r.URL.Path {
+	case "/preview-eda.html", "/preview-model.html", "/preview-html.html":
+		h.Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+	}
 	if r.URL.Path == "/vt-worker.js" {
 		// The parser only imports the bundled engine. It needs no network
 		// data, nested workers, or access to the workspace API.

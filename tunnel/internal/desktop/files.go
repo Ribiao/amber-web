@@ -141,14 +141,21 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q["folder"]) > 1 || len(q["name"]) > 1 || len(q["project"]) > 1 || (q.Has("project") && q.Get("project") == "") {
+	if err != nil || len(q["review"]) > 1 || len(q["folder"]) > 1 || len(q["name"]) > 1 || len(q["project"]) > 1 || (q.Has("project") && q.Get("project") == "") {
 		fileError(w, transferfs.ErrName)
 		return
 	}
 	var dir *transferfs.Dir
 	write := r.URL.Path == "/upload"
 	mode := r.Header.Get("X-Amber-Upload")
-	if token := q.Get("project"); token != "" {
+	review := q.Get("review")
+	if review != "" {
+		if !download || q.Get("project") == "" || (review != "file" && review != "eda") {
+			fileError(w, transferfs.ErrName)
+			return
+		}
+		dir, err = s.projects.Review(q.Get("project"), q.Get("folder"))
+	} else if token := q.Get("project"); token != "" {
 		dir, err = s.projects.Open(token, q.Get("folder"), write, mode)
 	} else if mode != "" {
 		err = projectfs.ErrTarget
@@ -161,6 +168,10 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) {
 	}
 	defer dir.Close()
 	name := q.Get("name")
+	if review == "eda" {
+		reviewEDA(w, r, dir, name)
+		return
+	}
 	switch r.URL.Path {
 	case "/files":
 		entries, err := dir.List()

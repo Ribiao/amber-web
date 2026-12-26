@@ -476,7 +476,7 @@ function installLinkHint(term, cellAt) {
   function clear() {
     if (timer) clearTimeout(timer);
     timer = 0;
-    if (cell) canvas.style.removeProperty('cursor');
+    if (cell) {canvas.style.removeProperty('cursor');canvas.removeAttribute('title')}
     cell = undefined;
   }
   canvas.addEventListener('pointermove', e => {
@@ -489,7 +489,10 @@ function installLinkHint(term, cellAt) {
       if (next === cell) return;
       cell = next;
       const [x,y] = next ? next.split(';').map(Number) : [];
-      canvas.style.cursor = next && isLink(term,x-1,y-1) ? 'pointer' : '';
+      const link = next && isLink(term,x-1,y-1);
+      canvas.style.cursor = link ? 'pointer' : '';
+      if (typeof link === 'string') canvas.title = '单击预览 · ' + link;
+      else canvas.removeAttribute('title');
     }, 40);
   });
   for (const event of ['pointerdown','pointerleave','pointercancel','wheel']) {
@@ -1206,6 +1209,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     }
     // Both paint paths use Ghostty's dirty rows, cursor, image layers,
     // synchronized update handling and native IME anchor.
+    let paintDeferred = false;
     function draw() {
       paint = null;
       cancelEcho();
@@ -1214,6 +1218,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       const offset = term.getViewportY();
       if (remote?.needHistory(invalidate)) return;
       selectionAnchor?.reconcile();
+      paintDeferred = false;
       const redrawLayers = graphics?.prepare(offset);
       let reused = false;
       try { if (!redrawLayers) reused = slide(offset); } catch (_) { canSlide = false; }
@@ -1242,7 +1247,11 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (stopped) return;
       if (parked || document.hidden) { paint = null; missedPaint = true; return; }
       // Keep the paint token set while receive() drains a short tail.
-      window.amberTerminal.beforePaint?.();
+      if (window.amberTerminal.beforePaint?.() === false) {
+        paintDeferred = true;
+        paint = requestAnimationFrame(drawFrame);
+        return;
+      }
       draw();
     }
     function invalidate(scrollOnly = false) {
@@ -1627,7 +1636,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     // requested mouse reports. Both touch and hardware clicks use the same
     // cell coordinates and must finish on the same visible screen.
     function pressAt(point) {
-      return {cell:mouseCell(point), offset:term.getViewportY(), alt:alternate(),
+      // The held canvas may still show a different link or remote control.
+      return {cell:paintDeferred ? null : mouseCell(point), offset:term.getViewportY(), alt:alternate(),
         history:term.getScrollbackLength(), cols:term.cols, rows:term.rows};
     }
     function sameCell(p,point) {
@@ -1635,9 +1645,9 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         p.offset===term.getViewportY() && p.history===term.getScrollbackLength() &&
         p.cols===term.cols && p.rows===term.rows && p.cell===mouseCell(point);
     }
-    function activateCell(cell) {
+    function activateCell(cell,desktop=false) {
       const [x,y] = cell.split(';').map(Number);
-      return window.amberTerminal.activateAt?.(term,x-1,y-1);
+      return window.amberTerminal.activateAt?.(term,x-1,y-1,desktop);
     }
     function sendClick(cell, button = 0) {
       const report = '\x1b[<' + button + ';' + cell;
@@ -1690,7 +1700,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
           if (live) sendClick(p.cell, 2);
           return;
         }
-        if (graphics?.preview(e) || activateCell(p.cell)) {
+        if (graphics?.preview(e) || activateCell(p.cell,true)) {
           e.preventDefault();
           e.stopImmediatePropagation();
           return;

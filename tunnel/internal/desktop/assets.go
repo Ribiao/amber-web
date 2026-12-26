@@ -29,6 +29,7 @@ import (
 //go:embed ui/terminal-stream.js ui/terminal-batch.js ui/terminal-copy.js ui/zstd.wasm ui/LICENSE-zstd ui/LICENSE-qrcode
 //go:embed ui/vt-client.js ui/vt-worker.js
 //go:embed ui/surface.html ui/surface.js ui/ghostty-web.js ui/ghostty-vt.wasm ui/screen.js ui/kitty-layout.js ui/kitty.js
+//go:embed ui/review.js ui/review.css ui/preview-eda.html ui/preview-model.html ui/preview-html.html ui/LICENSE-preview
 //go:embed ui/LICENSE-ghostty ui/LICENSE-ghostty-web
 var pages embed.FS
 

@@ -63,6 +63,8 @@ WASM 分配器可复用旧内存。`ReleaseSafe` 启用 Ghostty 在创建和扩�
 
 每个标签可以包含 1 至 4 个终端。窗口变窄、最大化和切换窗格时，按 HC 地址和创建时间复用已接入的 iframe。每个终端独立解码、确认输出、重连。前台优先处理回显，其他可见终端将小批输出合并约 160 毫秒，首屏、交互或积压达到 32 KiB 时提前处理。隐藏窗格暂停解码和绘制，沿用有界缓存与到期回收。
 
+手机首次接入和恢复有积压的终端时，仍按顺序解析所有收到的输出。队列和在途解析任务都完成后绘制当前画面。连续输出时最多合并 120 毫秒，手势或键盘输入会结束合并。沿用原有的阅读锚点，不强制跳到底部。`node web-terminal/recovery-check.cjs` 会核对 36,000 行积压的末行、绘制次数和确认字节数。
+
 Amber 的 `POST /api` 列表请求可以带 `includePanes: true`，返回 `{tabs, groups}`。旧版列表仍返回数组。分屏操作只提交本次变更涉及的终端身份与分组顺序，服务端 `internal/desktop/panes.go` 根据 HC 当前列表校验后写入用户配置目录下的 `Amber Web/panes-<端口>-<会话摘要>.json`。文件不含终端内容、工作目录、输入或焦点。终端列表、输入和渲染继续使用现有 HC 接口。
 
 `internal/desktop/terminal_output.go` 和 `ui/terminal-stream.js` 只扩展 Amber 的 `/attach` 下行。每次连接独占一条 Zstd 流，窗口 64 KiB。各标签共享编译后的 Wasm 模块，解码器、窗口和计数独立。HC、浏览器按键、控制消息和文件接口维持原有格式。
@@ -163,3 +165,15 @@ function receive(bytes) {
 ### 现有 Ovis
 
 原有 `ovis-dictionaries` 页面继续使用兼容分支。仅当 100dvh 实测为零时才校正 `--app-height`，不接管现有终端的数据处理或绘制。新页面无需仿造 Ovis 的 DOM。
+
+## 工程预览开发
+
+`review.js` 处理终端命中、文件面板入口和取消请求。终端消息只提供候选路径，点击后从工作区绑定目录，使用 `review=file` 或 `review=eda` 的只读请求。三个预览页限于独立沙箱，以一次性的 MessageChannel 接收文件内容，不传项目句柄。查看器资源仅在点击后加载。
+
+绑定目录、读取源文件信息和下载期间，连续 12 秒没有进展会提示手动刷新。请求仍可继续。刷新、关闭或切换文件会取消旧请求。无压缩且长度已知的响应直接写入目标缓冲区，其余响应按实际接收字节执行相同的大小限制。
+
+离线资源的入口和构建脚本在 `web-terminal/preview`。普通 Go 构建无需 npm。升级查看器时运行 `bash web-terminal/preview/build.sh`，核对两份 HTML 及 LICENSE-preview。使用 EasyEDA Viewer（Apache-2.0）和 Three.js（MIT）。
+
+在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run 'Test(ReviewScope|TerminalReviewBrowser)$' -v ./internal/desktop`。可设置 AMBER_TEST_EPRO2、AMBER_TEST_GLB 为本地样本绝对路径，AMBER_TEST_EPRJ3 指向上游 samples/RA6E2-eprj3 目录。测试只向回环测试服务器的临时工程写入样本。
+
+可选的 `preview/step_glb.py` 由工程 Agent 用能导入 FreeCAD、Part 和 MeshPart 的 Python 运行。例如在仓库根目录执行 `python web-terminal/preview/step_glb.py "D:\Projects\Demo\output\case.step"`。首次导出写入同目录同名 GLB，更新时追加 `--replace`。对于 FCStd，先把待展示部分导出为同名 STEP。此工具只输出单色表面网格，坐标从毫米 Z 向上转换为米 Y 向上，不保留装配树、材质或参数。Amber 服务不会执行转换。

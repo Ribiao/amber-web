@@ -10,6 +10,7 @@
   <link rel="icon" href="/amber.svg">
   <link rel="stylesheet" href="app.css"><link rel="stylesheet" href="keys.css"><link rel="stylesheet" href="files.css">
   <link rel="stylesheet" href="folders.css"><link rel="stylesheet" href="settings.css"><link rel="stylesheet" href="panes.css">
+  <link rel="stylesheet" href="review.css">
 </head>
 <body data-starting>
 <dialog id="drawer" aria-label="工作区导航"></dialog>
@@ -88,6 +89,24 @@
     <i id="light"></i><span id="status">正在连接</span>
   </footer>
 </main>
+<section id="review" hidden aria-label="工程预览">
+  <div id="reviewResize" role="separator" tabindex="0" aria-label="调整预览宽度" aria-orientation="vertical" aria-controls="reviewBody" title="拖动调整预览宽度，双击恢复默认"></div>
+  <header>
+    <span id="reviewTitle" class="clip"></span>
+    <button id="reviewReload" data-icon="refresh" title="刷新预览"></button>
+    <a id="reviewSave" data-icon="download" title="下载源文件" hidden></a>
+    <button id="reviewPin" data-icon="pin" title="固定并排，调整终端宽度" aria-pressed="false"></button>
+    <button id="reviewExpand" data-icon="maximizePane" title="切换全屏" aria-pressed="false"></button>
+    <button id="reviewClose" data-icon="close" title="关闭预览"></button>
+  </header>
+  <div id="reviewBody"></div>
+  <footer><span id="reviewPath" class="clip"></span>
+    <button id="reviewFolder" data-icon="folder" title="打开所在目录"></button>
+    <button id="reviewCopy" data-icon="copy" title="复制文件路径"></button>
+    <span id="reviewStatus" role="status"></span>
+  </footer>
+</section>
+<dialog id="reviewDialog" aria-label="工程预览"></dialog>
 <dialog id="preferences" aria-labelledby="prefTitle">
   <div class="prefHeading">
     <h2 id="prefTitle">设置</h2>
@@ -413,6 +432,6 @@
 <script src="app.js"></script>
 <script src="folders.js"></script><script src="keys.js"></script>
 <script src="key-editor.js"></script><script src="updates.js"></script><script src="settings.js"></script>
-<script src="images.js"></script><script src="files.js"></script>
+<script src="images.js"></script><script src="review.js"></script><script src="files.js"></script>
 </body>
 </html>

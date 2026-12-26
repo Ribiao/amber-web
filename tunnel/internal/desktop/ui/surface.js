@@ -103,6 +103,7 @@ function clickedLine(term,history,absoluteRow,col){
   // Don't activate a truncated URL at the edge of the read window.
   if(end<history+term.rows-1&&terminalRowContinues(term,end+1,history))result.text=result.text.replace(/\S+$/,'');
   result.single=start===end;
+  result.start=start;result.end=end;
   return result;
 }
 function textLink(line,hit){
@@ -171,11 +172,23 @@ function targetAt(term,col,row){
   const absoluteRow=history+row-Math.floor(term.getViewportY());
   const explicit=cellLink(term.wasmTerm,absoluteRow,col);
   if(explicit!==null)return {href:explicit};
-  const {text,hit,single}=clickedLine(term,history,absoluteRow,col);
+  const {text,hit,single,start,end}=clickedLine(term,history,absoluteRow,col);
   if(hit<0||hit>=text.length)return;
   const href=textLink(text,hit);
   const review=single&&splitDownload(term,history,absoluteRow,text,hit,href);
-  return review?{href:review,review:true}:href?{href}:{text,hit};
+  if(review||href)return review?{href:review,review:true}:{href};
+  const image=terminalImage(text,hit);
+  if(image)return {image};
+  let viewport;
+  const near=delta=>{
+    const n=(delta<0?start:end)+delta;
+    if(n<0||n>=history+term.rows)return;
+    if(n>=history&&!viewport){term.wasmTerm.update();viewport=term.wasmTerm.getViewport()}
+    return terminalTextRange(term,{absoluteRow:n,col:0},{absoluteRow:n,col:term.cols-1},null,null,viewport).text;
+  };
+  near.cols=term.cols;
+  const file=owner.fileAt?.(text,hit,near);
+  if(file)return {file};
 }
 function copyVisible(term){
   if(!owner.copyText)return owner.warn?.('请重新加载网页以使用复制功能');
@@ -188,19 +201,66 @@ function copyVisible(term){
       canvas:term.renderer.getCanvas()});
   }catch{owner.warn('无法读取屏幕，请重新加载网页后再试')}
 }
+// Delay only ordinary desktop file activation so the second press of a
+// double-click can select a word. A redraw must never open a different path.
+let pendingFile;
+function cancelFile(){
+  clearTimeout(pendingFile);
+  pendingFile=undefined;
+}
+function selectPreview(term){
+  if(touchMode||!owner.selectedFile)return;
+  const button=document.createElement('button');
+  button.id='selectionPreview';button.hidden=true;
+  document.body.append(button);
+  const hide=()=>{button.hidden=true};
+  const read=()=>owner.active()&&term.hasSelection()&&owner.selectedFile(term.selectionManager.getSelection());
+  window.addEventListener('mousedown',e=>{
+    if(e.target===button){e.preventDefault();return}
+    hide();
+  },true);
+  window.addEventListener('mouseup',e=>{
+    if(e.button||e.target===button||!term.hasSelection())return;
+    const file=read();
+    if(!file)return;
+    button.textContent='预览 · '+file.split('/').pop();
+    button.title=file;
+    button.hidden=false;
+    button.style.left=Math.max(4,Math.min(innerWidth-button.offsetWidth-6,e.clientX-12))+'px';
+    button.style.top=(e.clientY>54?e.clientY-button.offsetHeight-16:e.clientY+15)+'px';
+  });
+  button.onclick=()=>{
+    hide();
+    if(read()===button.title)owner.openFile(button.title);
+  };
+  term.onSelectionChange(()=>{if(!button.hidden&&read()!==button.title)hide()});
+  for(const event of ['wheel','keydown','resize','blur'])window.addEventListener(event,hide,event!=='blur');
+}
+for(const event of ['pointerdown','wheel','keydown','resize','blur'])window.addEventListener(event,cancelFile,event!=='blur');
 window.amberTerminal = {
   isLink(term,col,row){
-    return !!owner.openLink&&!!targetAt(term,col,row)?.href;
+    const target=targetAt(term,col,row);
+    return target?.file||!!owner.openLink&&!!target?.href;
   },
-  activateAt(term,col,row){
+  activateAt(term,col,row,desktop=false){
     const target=targetAt(term,col,row);
     if(!target)return false;
     if(target.href!==undefined){
       if(owner.openLink)owner.openLink(target.href,target.review);
       return true;
     }
-    const ref=terminalImage(target.text,target.hit);
-    return !!ref&&owner.previewImage?.(ref);
+    if(target.file){
+      if(!desktop)return owner.openFile(target.file);
+      const root=owner.projectPath();
+      cancelFile();
+      pendingFile=setTimeout(()=>{
+        pendingFile=undefined;
+        if(!document.hidden&&owner.active()&&!term.hasSelection()&&owner.projectPath()===root&&
+            targetAt(term,col,row)?.file===target.file)owner.openFile(target.file);
+      },260);
+      return true;
+    }
+    return !!target.image&&owner.previewImage?.(target.image);
   },
   tap(point){
     if(owner.active())owner.tools()?.tap(point,owner);
@@ -213,7 +273,7 @@ window.amberTerminal = {
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,
   touchScroll:()=>owner.tools?.()?.touchScroll?.(),
   afterPreview:()=>owner.focus?.(),
-  beforePaint() { owner.beforePaint?.(); },
+  beforePaint() { return owner.beforePaint?.(); },
   afterPaint:owner.afterPaint,
   gesture:owner.gesture,
   postMessage(data) { owner.message(JSON.parse(data)); },
@@ -246,6 +306,7 @@ window.amberTerminal = {
     bindPress(button);
   },
   bindDesktop(term, input, openKeyboard) {
+    selectPreview(term);
     owner.copyVisible=()=>copyVisible(term);
     const keys=terminalKeys(term,window.GhosttyWeb.KeyEncoderOption);
     owner.encode=(code,mods)=>keys.encode(code,...mods);

@@ -206,3 +206,33 @@ func (r *Registry) Open(token, folder string, write bool, mode string) (*transfe
 	}
 	return dir, nil
 }
+
+// Review resolves terminal output relative to an existing workspace handle.
+// It cannot follow directory or file links or acquire write access.
+func (r *Registry) Review(token, folder string) (*transferfs.Dir, error) {
+	d, err := r.Open(token, "", false, "")
+	if err != nil {
+		return nil, err
+	}
+	d.Links = nil
+	d.ReadOnly = true
+	visible := d.Visible
+	d.Visible = func(name string, folder bool) bool { return !strings.HasPrefix(name, ".") && visible(name, folder) }
+	if folder == "" {
+		return d, nil
+	}
+	for _, part := range strings.Split(folder, "/") {
+		if !d.Visible(part, true) {
+			d.Close()
+			return nil, transferfs.ErrName
+		}
+		child, e := workspacefs.Child(d.Root, part)
+		d.Root.Close()
+		if e != nil {
+			return nil, ErrOutside
+		}
+		d.Root = child
+		d.Path = filepath.Join(d.Path, part)
+	}
+	return d, nil
+}

@@ -7,6 +7,7 @@ const composingKey = event => event.isComposing || event.keyCode === 229;
 const paths = {
   splitRight:'M3 4h18v16H3zM12 4v16M15 12h3m-1.5-1.5v3',
   splitDown:'M3 4h18v16H3zM3 12h18M10 16h4m-2-2v4',
+  pin:'M7 3h10M8 3v7l-3 4v1h14v-1l-3-4V3M12 15v6',
   maximizePane:'M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5',
   restorePane:'M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5',
   extractPane:'M10 4H4v16h16v-6M14 4h6v6m0-6-10 10',
@@ -1034,6 +1035,7 @@ function eachView(fn){
 function syncVisible(leaves,decorate){
   const previous=active;
   if(previous&&previous.slot.key!==current){
+    window.amberReview?.close();
     previous.frame.contentWindow?.setPaneFocus?.(false);
     previous.frame.contentWindow?.closeTerminalEditor?.();
     previous.frame.contentWindow?.setDraftState?.(false,false);
@@ -1072,6 +1074,7 @@ function syncVisible(leaves,decorate){
   }
 }
 function home(){
+  window.amberReview?.close();
   if(!loaded)releaseViews();
   current=null;remember(null);render();
 }
@@ -1137,6 +1140,7 @@ function attachPane(slot,retries=0){
   },400);
   const encode=new TextEncoder();
   const batches=window.createTerminalBatcher({
+    mobile:touchMode,
     visible:()=>visible()&&view.connected()&&!pageActivity.hidden,
     foreground:()=>view===active,
     decode:p=>framed?output.decode(p):p,
@@ -1192,6 +1196,9 @@ function attachPane(slot,retries=0){
     previewImage:ref=>window.amberImages?.open(k,ref),
     copyText:(text,_hit,grid)=>{if(active===view&&visible())openTerminalCopy(text,grid)},
     openLink:(href,review)=>{if(view.active())openTerminalLink(href,review)},
+    fileAt:(text,hit,near)=>window.amberReview?.match(fileContext(k).path,text,hit,near),
+    selectedFile:text=>window.amberReview?.selection(fileContext(k).path,text),
+    openFile:path=>view.active()&&window.amberReview?.open(fileContext(k).path,path),
     projectPath:()=>fileContext(k).path,
     screenshotPrefix:root=>hostPath.join(root,projectFiles.screenshots+'/'),
     contrast(){
@@ -1205,7 +1212,7 @@ function attachPane(slot,retries=0){
       if(dimensions)set('dims',dimensions.cols+' × '+dimensions.rows);
       if(!pageActivity.hidden)batches.resume();
     },
-    beforePaint:batches.beforePaint,
+    beforePaint(){batches.beforePaint();return !batches.deferPaint()},
     afterPaint(ms){
       batches.afterPaint(ms);
       if(received&&!painted){painted=true;releaseScreen()}
