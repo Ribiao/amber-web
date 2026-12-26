@@ -24,6 +24,12 @@
 screenshots/
 *.har
 /tunnel/internal/desktop/ui/*.png
+!/tunnel/internal/desktop/ui/agent-antigravity.png
+!/tunnel/internal/desktop/ui/agent-claude.png
+!/tunnel/internal/desktop/ui/agent-codex.png
+!/tunnel/internal/desktop/ui/agent-gemini.png
+!/tunnel/internal/desktop/ui/agent-kimi.png
+!/tunnel/internal/desktop/ui/agent-opencode.png
 /tunnel/internal/desktop/ui/*.jpg
 /tunnel/internal/desktop/ui/*.webp
 

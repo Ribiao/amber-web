@@ -20,7 +20,8 @@ import (
 // Keep the release allowlist at the embedding boundary. Files ignored by Git
 // (for example a local screenshot) must not get copied into a Go binary.
 //
-//go:embed ui/index.html ui/amber.svg ui/app.js ui/app.css ui/workspaces.js
+//go:embed ui/index.html ui/appearance.js ui/amber.svg ui/app.js ui/app.css ui/workspaces.js
+//go:embed ui/agent-antigravity.png ui/agent-claude.png ui/agent-codex.png ui/agent-gemini.png ui/agent-kimi.png ui/agent-opencode.png
 //go:embed ui/login.html ui/login.js ui/auth-flow.js ui/access.js
 //go:embed ui/panes.js ui/pane-ui.js ui/panes.css
 //go:embed ui/keys.js ui/keys.css ui/key-editor.js ui/settings.js ui/settings.css ui/updates.js
@@ -28,6 +29,7 @@ import (
 //go:embed ui/terminal-stream.js ui/terminal-batch.js ui/terminal-copy.js ui/zstd.wasm ui/LICENSE-zstd ui/LICENSE-qrcode
 //go:embed ui/vt-client.js ui/vt-worker.js
 //go:embed ui/surface.html ui/surface.js ui/ghostty-web.js ui/ghostty-vt.wasm ui/screen.js ui/kitty-layout.js ui/kitty.js
+//go:embed ui/review.js ui/review.css ui/preview-eda.html ui/preview-model.html ui/preview-html.html ui/LICENSE-preview
 //go:embed ui/LICENSE-ghostty ui/LICENSE-ghostty-web
 var pages embed.FS
 
@@ -59,9 +61,12 @@ func loadAssets() (map[string]asset, string) {
 		if file == "surface.html" {
 			route = "/surface"
 		}
-		if path.Ext(file) == ".wasm" {
+		switch path.Ext(file) {
+		case ".wasm":
 			mime = "application/wasm"
-		} else {
+		case ".png":
+			mime = "image/png"
+		default:
 			mime += "; charset=utf-8"
 		}
 		assets[route] = asset{mime: mime, raw: data}

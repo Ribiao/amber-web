@@ -22,6 +22,14 @@
 /* The Android host publishes measured CSS pixels. Before binding, or in
    a standalone browser, fall back to the layout viewport and visualViewport. */
 html{height:100%;--view-height:var(--amber-height,var(--web-height,100vh))}
+/* Keep uninitialized controls and the overview out of a restored tab.
+   A delayed label is only needed on a slow first request. */
+body[data-starting]>:not(dialog){visibility:hidden}
+@keyframes showPending{from{opacity:0}to{opacity:1}}
+body[data-starting]::after{
+  content:"正在连接…";position:fixed;inset:0;display:grid;place-items:center;
+  color:var(--muted);opacity:0;animation:showPending .12s .35s forwards;pointer-events:none
+}
 body{margin:0;display:flex;height:100%;height:var(--amber-height,var(--web-height,100%));overflow:hidden}
 #preferences,#files,#folderPicker{--view-height:var(--amber-height,var(--overlay-height,100vh))}
 /* Desktop pinch zoom changes visualViewport without resizing the layout
@@ -43,7 +51,8 @@ button,input,select,textarea{font:inherit;color:inherit;border:0;background:none
 button{display:flex;align-items:center;justify-content:center;gap:7px;border-radius:6px;cursor:pointer;min-height:28px;min-width:28px;flex:none;padding:4px 6px;white-space:nowrap}
 button:hover{background:var(--hover)}
 button:disabled{opacity:.42;cursor:default}
-button:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+button:focus-visible,a:focus-visible{outline:2px solid var(--amber);outline-offset:-2px}
+a:focus-visible{border-radius:6px}
 svg{width:16px;height:16px;flex:none;vertical-align:middle}
 input:focus{outline:0}
 kbd{font:12px system-ui;color:var(--muted);border:1px solid var(--line);padding:1px 5px;border-radius:5px;white-space:nowrap}
@@ -76,6 +85,7 @@ aside button:active{color:var(--amber)}
 .search{padding:0 3px 0 8px;margin:5px 0;border-radius:7px;border:1px solid var(--line);background:var(--panel);color:var(--muted);height:32px;gap:6px}
 .search:focus-within{border-color:var(--amber)}
 .search input{flex:1;color:var(--ink)}
+#searchCount{flex:none;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #spaces,#agentList{overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
 #spaces{flex:1;padding:7px 0 12px}
 .section,.row{border-radius:7px;position:relative;min-height:30px;margin:1px 0}
@@ -109,21 +119,43 @@ i.ok,i.done{background:var(--ok)}
 i.working,i.running{background:var(--blue)}
 i.blocked,i.waiting{background:var(--warn)}
 i.error{background:var(--red)}
-#tabs{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none;gap:2px}
-.tab{display:flex;align-items:center;border-radius:7px;flex:none;color:var(--muted);padding-right:3px;border:1px solid transparent;height:29px}
-.tab.active{color:var(--ink);border:1px solid var(--line);background:var(--active);box-shadow:var(--shadow)}
-.tab.active{font-weight:570}
-.tab button:first-child{max-width:195px;gap:6px}
-.tabClose,.tabOptions{padding:0;min-width:21px;min-height:21px;border-radius:5px;color:var(--muted)}
-.tabOptions{margin-right:2px;color:var(--ink)}
-.tab .tabOptions svg{width:16px;height:16px}
+/* Only the occupied strip should intercept horizontal trackpad gestures. */
+#tabs{display:flex;align-items:center;margin-right:auto;min-width:0;overflow-x:auto;scrollbar-width:none;gap:3px;padding-inline:1px;overscroll-behavior-x:contain}
+.tab{position:relative;display:flex;align-items:center;border-radius:7px;flex:none;color:var(--muted);height:34px}
+.tab.active{
+ color:var(--ink);background:color-mix(in srgb,var(--amber) 10%,transparent);
+ box-shadow:inset 0 -2px 0 color-mix(in srgb,var(--amber) 78%,transparent)
+}
 #tabs button,#tabMenu button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-.tab button.tabOptions:hover,.tab button.tabClose:hover{color:var(--ink);background:var(--line)}
-.tab:not(.active):not(:hover):not(:focus-within) .tabClose{visibility:hidden}
-.tab svg{width:14px;height:14px}
-.tabClose svg{width:12px;height:12px}
-#add{margin-left:2px}
-#copyTerminal{display:none;gap:4px;flex:none;padding:0 8px;color:var(--amber);touch-action:manipulation}
+#tabs .tabTarget{
+ position:relative;gap:6px;height:100%;width:auto;min-width:72px;padding:0 8px;touch-action:pan-x pinch-zoom;
+ user-select:none;-webkit-user-select:none;-webkit-touch-callout:none
+}
+.tabTarget img{width:18px;height:18px;object-fit:contain;border-radius:4px;pointer-events:none}
+.tabTarget .agentName{flex:none;max-width:10ch;overflow:hidden;text-overflow:ellipsis;font-size:12px;font-weight:550;line-height:1.3;pointer-events:none}
+.tabTarget code{flex:none;min-width:max-content;color:inherit;font-size:12px;font-weight:550;pointer-events:none}
+.tabTarget i{position:static;width:6px;height:6px;margin-left:1px;pointer-events:none}
+.tabTarget i.live{background:var(--ok)}
+.tabTarget .agentName[data-agent=codex]{color:#09776c}
+.tabTarget .agentName[data-agent=claude]{color:#bd4a1b}
+.tabTarget .agentName[data-agent=kimi]{color:var(--blue)}
+.tabTarget .agentName[data-agent=gemini]{color:#7048c2}
+.tabTarget .agentName[data-agent=aider]{color:var(--amber)}
+.tabTarget .agentName[data-agent=opencode]{color:var(--ink)}
+[data-mode=dark] .tabTarget .agentName[data-agent=codex]{color:#5dd5ba}
+[data-mode=dark] .tabTarget .agentName[data-agent=claude]{color:#ff9467}
+[data-mode=dark] .tabTarget .agentName[data-agent=gemini]{color:#bca1ff}
+.tab.active .agentName{color:var(--amber)}
+#toggle{color:var(--ink);border-radius:8px;width:36px;height:34px;margin-right:1px}
+#home #spacePicker{
+ background:color-mix(in srgb,var(--amber) 14%,var(--panel));color:var(--amber);
+ border:1px solid color-mix(in srgb,var(--amber) 32%,transparent);border-radius:10px
+}
+#home #spacePicker:hover{background:color-mix(in srgb,var(--amber) 22%,var(--panel))}
+#toggle svg,#home #spacePicker svg{width:22px;height:22px}
+#copyTerminal{display:none;flex:none;padding:0;width:36px;height:34px;color:var(--muted);border-radius:8px;touch-action:manipulation}
+#copyTerminal:hover{color:var(--ink)}
+#copyTerminal svg{width:18px;height:18px}
 .touch.inTerminal #copyTerminal{display:inline-flex}
 @media(any-pointer:coarse),(max-width:760px){
  .inTerminal #copyTerminal{display:inline-flex}
@@ -140,6 +172,7 @@ p{color:var(--muted);line-height:1.65;margin:0 0 15px}
 #shortcuts{margin-top:21px;font-size:12px}
 iframe{position:absolute;inset:0;border:0;width:100%;height:100%;background:#121619}
 iframe.lastScreen{z-index:1}
+.inTerminal .paneNotice:not(:has(button)){animation:showPending .12s .35s backwards}
 /* Don't send a tap on the frozen view to the new surface underneath. */
 iframe.lastScreen,iframe.lastScreen~iframe{pointer-events:none}
 .paneNotice,#toast{position:absolute;z-index:2;background:var(--panel);border:1px solid var(--line);box-shadow:0 6px 30px #0002;border-radius:9px;padding:10px 14px;font-size:13px}
@@ -167,6 +200,7 @@ iframe.lastScreen,iframe.lastScreen~iframe{pointer-events:none}
   }
 }
 #state,#dims,#status{white-space:nowrap;flex:none}
+#status{color:var(--ink);font-weight:500}
 #compression{font:inherit;font-variant-numeric:tabular-nums;color:var(--muted);padding:2px 5px;min-height:24px}
 #drawer #compression{margin-right:auto}
 #compression:hover,#compression:focus-visible{color:var(--amber)}
@@ -222,7 +256,6 @@ button.option{justify-content:flex-start;width:100%;padding:10px}
  main header{padding:0 6px}
  main footer{gap:7px;padding:0 8px}
  #state{max-width:36%;overflow:hidden;text-overflow:ellipsis}
- .tab button:first-child{max-width:155px}
 }
 @media(pointer:coarse){
  .section,.row,aside button{min-height:38px}
@@ -234,7 +267,7 @@ button.option{justify-content:flex-start;width:100%;padding:10px}
 }
 #spaceScroll{flex:1;overflow:auto;scrollbar-width:thin}
 #spaces{padding:0;overflow:visible}
-#newSpace{margin-top:3px;font-size:13px;width:100%;justify-content:flex-start;padding-left:17px;color:var(--muted)}
+#newSpace,#importGroups{margin-top:3px;font-size:13px;width:100%;justify-content:flex-start;padding-left:17px;color:var(--muted)}
 .listHead{display:flex;align-items:center}
 #agentToggle{flex:1}
 
@@ -259,6 +292,9 @@ button.option{justify-content:flex-start;width:100%;padding:10px}
 .sectionHeading{height:40px;gap:8px;color:var(--muted)}
 .sectionHeading h2{font-size:13px;font-weight:560;margin:0}
 #homeCount{padding:1px 6px;border-radius:6px;background:var(--chrome);font-size:12px;font-variant-numeric:tabular-nums}
+.attention{flex:none;color:var(--warn);font-size:11.5px;font-weight:500;white-space:nowrap}
+.attention.error{color:var(--red)}
+#spaceLinks .attention,#spaceLinks small{flex:none;white-space:nowrap}
 #homeRefresh{margin-right:-6px}
 #homeRefresh:disabled svg{opacity:.5}
 #summary{margin:0;padding:18px 12px;border:1px dashed var(--line);border-radius:13px;text-align:center}
@@ -296,7 +332,7 @@ button.option{justify-content:flex-start;width:100%;padding:10px}
  #homeSignal,#spacePicker,#homeSearch{display:flex}
  #homeSignal{font-size:12px}
  .homeHeading button,#homeRefresh{width:42px;height:42px;color:var(--muted);padding:0}
- #spacePicker{color:var(--ink);margin-right:-5px}
+ #spacePicker{margin-right:0}
  #homeSearch{margin-left:-5px}
  .homeHeading button svg{width:20px;height:20px}
  .homeActions{margin:12px 0 15px}
@@ -423,7 +459,10 @@ body.pinned #sidebarResize{
 }
 
 @media(pointer:coarse),(max-width:760px){
-  #drawer aside header button{min-width:40px}
+  #drawer aside :is(header,footer) button{min-width:40px;min-height:40px}
+  #drawer aside :is(.section,.row,#newSpace,#importGroups){min-height:40px}
+  #drawer .section .expand{width:36px;min-width:36px}
+  #drawer :is(.spaceActions button,.row .edit){min-width:36px;min-height:36px}
 }
 @media(max-height:470px){
   #drawer aside header,#drawer aside footer{height:40px}

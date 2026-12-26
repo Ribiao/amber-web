@@ -26,6 +26,7 @@ unpack ghostty ghostty-org/ghostty/tar.gz/5714ed07a1012573261b7b7e3ed2add9c15044
 (
     cd "$work/ghostty"
     git apply --whitespace=nowarn ../ghostty-web/patches/ghostty-wasm-api.patch
+    git apply "$source_dir/history.patch"
     cat "$source_dir/links.zig" >> src/terminal/c/terminal.zig
     # The upstream strip option covers native libraries only. Strip this
     # specific WASM target too, including local paths in DWARF sections.

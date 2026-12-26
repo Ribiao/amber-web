@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -42,6 +43,22 @@ func TestRejectInvalidAttach(t *testing.T) {
 		cancel()
 		if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestAgentIcons(t *testing.T) {
+	s := server{host: "127.0.0.1:7823", allow: func(string) bool { return true }}
+	for _, name := range []string{"antigravity", "claude", "codex", "gemini", "kimi", "opencode"} {
+		r := httptest.NewRequest("GET", "http://"+s.host+"/agent-"+name+".png", nil)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != 200 || w.Header().Get("Content-Type") != "image/png" {
+			t.Fatal(name, w.Code, w.Header().Get("Content-Type"))
+		}
+		img, err := png.Decode(w.Body)
+		if err != nil || img.Bounds().Dx() < 32 || img.Bounds().Dx() != img.Bounds().Dy() {
+			t.Fatal(name, "invalid icon", err)
 		}
 	}
 }
@@ -101,5 +118,48 @@ func TestTabProjectionAndIdentity(t *testing.T) {
 	t1.State = "finished"
 	if a.matches(t1) {
 		t.Fatal("ended tab")
+	}
+}
+
+func TestAgentClassification(t *testing.T) {
+	tests := []struct{ name, want string }{
+		{"kimi-code", "kimi"}, {"kimi", "kimi"}, {"KIMI-CODE", "kimi"},
+		{"claude-code", "claude"}, {"claude", "claude"},
+		{"codex", "codex"}, {"gemini", "gemini"}, {"opencode", "opencode"}, {"aider", "aider"},
+		{"agy", "antigravity"}, {"AGY", "antigravity"}, {"antigravity", "antigravity"},
+		{"antigravity-cli", "antigravity"}, {"agyclone", ""}, {"not-an-agent", ""},
+	}
+	for _, test := range tests {
+		row := terminal{Status: &struct{ App, State string }{App: test.name}}
+		if got := row.tab().Agent; got != test.want {
+			t.Errorf("status.app %q: got %q, want %q", test.name, got, test.want)
+		}
+		row = terminal{Foreground: &struct {
+			Name, Cwd string
+			Argv      []string
+		}{Name: "/opt/" + test.name + ".exe"}}
+		if got := row.tab().Agent; got != test.want {
+			t.Errorf("executable %q: got %q, want %q", test.name, got, test.want)
+		}
+	}
+	priority := terminal{
+		Status: &struct{ App, State string }{App: "kimi-code"},
+		Foreground: &struct {
+			Name, Cwd string
+			Argv      []string
+		}{Name: "codex"},
+	}
+	if got := priority.tab().Agent; got != "kimi" {
+		t.Errorf("known status.app was replaced by process: %q", got)
+	}
+	fallback := terminal{
+		Status: &struct{ App, State string }{App: "unknown"},
+		Foreground: &struct {
+			Name, Cwd string
+			Argv      []string
+		}{Name: "claude-code"},
+	}
+	if got := fallback.tab().Agent; got != "claude" {
+		t.Errorf("known executable was not used as fallback: %q", got)
 	}
 }

@@ -139,7 +139,7 @@ async function desktop(browser){
   assert.equal(wire.length,before,'focus change does not reattach or resize');
   await p.waitForTimeout(180);
   await split(p,'t3','bottom');await ready(p,'t3',3);
-  await drag(p,'.tab:has-text("t4") button:first-child',pane('t1'),.5,.94);
+  await drag(p,'.tabTarget[aria-label*=" · t4 · "]',pane('t1'),.5,.94);
   await ready(p,'t4',4);
   assert.equal(await p.locator('#paneSplit').isVisible(),false);
   assert.equal(await p.locator('.paneSeparator').count(),3);
@@ -210,7 +210,7 @@ async function desktop(browser){
   await p.evaluate(()=>refresh());
   await p.waitForFunction(()=>mounted.size===2&&active?.active());
   assert.ok(await p.evaluate(k=>!warm.has(k)&&!mounted.has(k)&&!panes.groups().flat().includes(k),stale));
-  await p.click('.tab.active .tabOptions');await p.click('[data-action=hide]');await p.waitForFunction(()=>mounted.size===1);
+  await p.click('.tab.active .tabTarget',{button:'right'});await p.click('[data-action=hide]');await p.waitForFunction(()=>mounted.size===1);
   assert.deepEqual(actions,[]);
   await split(p,null,'bottom');
   assert.equal(await p.locator('#fields input').inputValue(),'/work/Amber');
