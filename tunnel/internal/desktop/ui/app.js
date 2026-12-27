@@ -1022,7 +1022,7 @@ function watch() {
     if(msg.resources){hostUsage.update(msg.resources);return}
     const [address,kind]=msg;
     eventDelay=600;
-    if(address)notifyTask(address,kind);
+    if(address){notifyTask(address,kind);conversation.changed(address,kind)}
     queueRefresh(kind==='panes'||kind==='workspaces'?40:450);
   };
   ws.onclose=()=>{

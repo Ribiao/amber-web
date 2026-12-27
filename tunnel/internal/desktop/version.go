@@ -12,7 +12,7 @@ import (
 // Only the three explicit release fields are overridable at link time.
 var (
 	releaseVersion = "1.3.0"
-	releaseBuild   = "73"
+	releaseBuild   = "75"
 	releaseCommit  string
 )
 

@@ -37,6 +37,7 @@ type View struct {
 type source struct {
 	id, file string
 	ready    bool
+	codex    *codexMeta
 }
 
 var uuid = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
@@ -96,7 +97,7 @@ func (t Target) locate(root *os.Root) source {
 		if !metadata(root, fmt.Sprintf("sessions/%d.json", t.PID), &m) || m.PID != t.PID || !t.fresh(m.StartedAt) || !sameDir(m.Cwd, t.Cwd) || !uuid.MatchString(m.SessionID) {
 			return source{}
 		}
-		return source{m.SessionID, one(root, "projects/*/"+m.SessionID+".jsonl"), m.Status == "idle" || m.Status == "done"}
+		return source{m.SessionID, one(root, "projects/*/"+m.SessionID+".jsonl"), m.Status == "idle" || m.Status == "done", nil}
 	case "kimi":
 		// Kimi scopes sessions to a workspace with a SHA-256 suffix. The name
 		// alone is not proof: also verify presence, state and the active PID.
@@ -117,23 +118,28 @@ func (t Target) locate(root *os.Root) source {
 		if !metadata(root, dir+"/state.json", &st) || st.Archived || !sameDir(st.Cwd, t.Cwd) || st.ID != path.Base(dir) || !uuid.MatchString(strings.TrimPrefix(st.ID, "session_")) {
 			return source{}
 		}
-		return source{st.ID, dir + "/agents/main/wire.jsonl", true}
+		return source{st.ID, dir + "/agents/main/wire.jsonl", true, nil}
 	case "codex":
 		id, name := writer(root, t.PID)
 		if !uuid.MatchString(id) {
 			return source{}
 		}
 		if name == "" {
-			name = one(root, "sessions/????/??/??/rollout-*-"+id+".jsonl")
+			files, err := fs.Glob(root.FS(), "sessions/????/??/??/rollout-*-"+id+".jsonl")
+			if err != nil || len(files) > 1 {
+				return source{}
+			}
+			if len(files) == 0 {
+				// The first prompt has no rollout yet, but must still target one writer.
+				return source{id: id, ready: true}
+			}
+			name = files[0]
 		}
-		var m struct {
-			Type    string
-			Payload struct{ ID, Cwd, Source string }
-		}
-		if name == "" || !metadata(root, name, &m) || m.Type != "session_meta" || m.Payload.ID != id || m.Payload.Source != "cli" || !sameDir(m.Payload.Cwd, t.Cwd) {
+		var m codexMeta
+		if !metadata(root, name, &m) || !m.matches(id, t.Cwd) {
 			return source{}
 		}
-		return source{id, name, true}
+		return source{id, name, true, &m}
 	}
 	return source{}
 }
@@ -158,7 +164,7 @@ func (t Target) Read(previous string, sendOnly bool) View {
 	s := t.locate(root)
 	// Some CLIs create the first transcript only after receiving a prompt.
 	// Only HC launches explicitly marked as fresh chat sessions may bootstrap.
-	if s.file == "" && t.New && (t.Agent != "claude" || s.ready) {
+	if s.file == "" && t.New && (t.Agent == "kimi" || s.ready) {
 		key := fmt.Sprintf("start-%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%s/%s", t.Address, t.Created, t.PID, t.Agent, s.id))))
 		return View{Available: true, Binding: key, Revision: key, CanSend: true}
 	}
@@ -186,6 +192,9 @@ func (t Target) Read(previous string, sendOnly bool) View {
 		return v
 	}
 	v.Messages, v.Truncated, err = readMessages(f, st.Size(), t.Agent, s.id)
+	if err == nil && s.codex != nil && !v.Truncated {
+		v.inherit(root, s.codex, window-st.Size())
+	}
 	if err != nil {
 		return unavailable("记录正在变化，请稍后重试。")
 	}
@@ -194,8 +203,13 @@ func (t Target) Read(previous string, sendOnly bool) View {
 
 // Work from the end. Never parse a torn first/last JSON record, and put
 // independent bounds on bytes read, visible text and rendered messages.
+const window = 2 << 20
+
 func readMessages(f io.ReaderAt, size int64, agent, id string) ([]Message, bool, error) {
-	const window = 2 << 20
+	return readPart(f, size, agent, id, window, 0)
+}
+
+func readPart(f io.ReaderAt, size int64, agent, id string, window, exclusive int64) ([]Message, bool, error) {
 	start := max(int64(0), size-window)
 	buf := make([]byte, size-start)
 	if _, err := f.ReadAt(buf, start); err != nil {
@@ -205,12 +219,22 @@ func readMessages(f io.ReaderAt, size int64, agent, id string) ([]Message, bool,
 		_, buf, _ = bytes.Cut(buf, []byte{'\n'})
 	}
 	end := bytes.LastIndexByte(buf, '\n')
+	if exclusive > 0 && (end <= 0 || end != len(buf)-1) {
+		return nil, true, errUnbound
+	}
 	messages := []Message{}
 	budget := 128 << 10
 	for end > 0 {
 		i := bytes.LastIndexByte(buf[:end], '\n')
 		line := buf[i+1 : end]
 		end = i
+		if exclusive > 0 {
+			var position struct{ Ordinal *int64 }
+			if json.Unmarshal(line, &position) != nil || position.Ordinal == nil || *position.Ordinal != exclusive-1 {
+				return nil, true, errUnbound
+			}
+			exclusive--
+		}
 		m := parse(agent, id, line)
 		if m.Text == "" {
 			continue

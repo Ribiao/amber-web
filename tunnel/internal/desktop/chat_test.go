@@ -85,3 +85,16 @@ func TestChatAPITargetAndPrivacy(t *testing.T) {
 		t.Fatal("unexpected send")
 	}
 }
+
+func TestNativeCommands(t *testing.T) {
+	for _, command := range []string{"/fork", "/resume", "/new", "/model", "/status", "/compact"} {
+		if !nativeCommand("codex", command) || nativeCommand("shell", command) {
+			t.Fatalf("unexpected target for %q", command)
+		}
+	}
+	for _, bad := range []string{"/res", "/resume 123", "/resume\nother", "!sh", "/exit", "/model\x00"} {
+		if nativeCommand("codex", bad) {
+			t.Fatal("accepted unsafe action")
+		}
+	}
+}

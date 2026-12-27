@@ -56,6 +56,20 @@ func (s chatSnapshot) view(previous string, sendOnly bool) conversation.View {
 	return v
 }
 
+// Only exact, parameterless native actions. Keep shell input and free-form
+// command arguments out of the chat endpoint.
+func nativeCommand(agent, text string) bool {
+	switch text {
+	case "/resume", "/model", "/compact":
+		return agent == "codex" || agent == "claude" || agent == "kimi"
+	case "/status":
+		return agent == "codex" || agent == "claude"
+	case "/new", "/fork":
+		return agent == "codex"
+	}
+	return false
+}
+
 func validPrompt(s string) bool {
 	t := strings.TrimSpace(s)
 	if t == "" || len(s) > 16<<10 || strings.HasPrefix(t, "/") || strings.HasPrefix(t, "!") {
@@ -77,7 +91,7 @@ func (s *server) chat(parent context.Context, a action) (any, error) {
 		}
 		return snapshot.(chatSnapshot).view(a.Revision, false), nil
 	}
-	if !validPrompt(a.Text) {
+	if !validPrompt(a.Text) && !strings.HasPrefix(a.Text, "/") {
 		return nil, errors.New("请发送普通文本，命令请在终端中执行")
 	}
 	if a.Binding == "" || a.Revision == "" {
@@ -97,6 +111,9 @@ func (s *server) chat(parent context.Context, a action) (any, error) {
 	snapshot, err := lookupChat(c, a)
 	if err != nil {
 		return nil, err
+	}
+	if !validPrompt(a.Text) && !nativeCommand(snapshot.terminal.tab().Agent, a.Text) {
+		return nil, errors.New("请在终端中执行此命令")
 	}
 	v := snapshot.view("", true)
 	if !v.CanSend || v.Binding != a.Binding || v.Revision != a.Revision {

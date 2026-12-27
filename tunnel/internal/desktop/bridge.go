@@ -179,12 +179,18 @@ func call(c *hc.Client, request error, id int, dest any) error {
 	var reply struct {
 		ID     int
 		Result json.RawMessage
-		Error  *struct{ Message string }
+		Error  *struct {
+			Message string
+			Data    struct{ Kind string }
+		}
 	}
 	if binary.LittleEndian.Uint32(p) != 0 || p[4] != 0 || json.Unmarshal(p[9:], &reply) != nil || reply.ID != id {
 		return errors.New("HC 响应不匹配")
 	}
 	if reply.Error != nil {
+		if id == 3 && (reply.Error.Data.Kind == "spawn_failed" || strings.Contains(reply.Error.Message, "program not found")) {
+			return errors.New("HC 无法启动程序，请检查是否安装并可由后台服务直接运行")
+		}
 		return errors.New("HC 请求失败，请检查终端、目录或程序")
 	}
 	return json.Unmarshal(reply.Result, dest)

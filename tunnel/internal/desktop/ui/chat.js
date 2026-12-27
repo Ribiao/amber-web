@@ -10,6 +10,12 @@ function createConversation(){
   const supports=t=>Object.hasOwn(agents,agentOf(t));
   // Inactive tabs retain no message DOM or polling. Restore transient
   // input only after the server confirms the very same conversation.
+  const menu=get('chatCommands');
+  const actions=[
+    ['/resume','恢复历史会话'],['/fork','从当前会话分支','codex'],
+    ['/model','选择模型'],['/status','查看状态','codex','claude'],
+    ['/compact','压缩上下文'],['/new','新建会话','codex']
+  ];
   const paused=new Map();
   let session=null;
   function valid(s){return !!s&&s===session&&current===s.key&&!!find(s.key)}
@@ -49,7 +55,7 @@ function createConversation(){
   function close(refocus=true){
     if(!session)return;
     clearTimeout(session.timer);
-    session=null;
+    session=null;menu.hidden=true;menu.replaceChildren();
     history.replaceChildren();
     input.value='';input.style.height='';input.readOnly=false;
     latest.hidden=form.hidden=true;submit.disabled=true;
@@ -62,7 +68,7 @@ function createConversation(){
     if(!supports(t)||current!==id(t)||session?.key===current)return;
     close(false);
     const agent=agentOf(t);
-    const s=session={key:id(t),agent,label:agents[agent],resume:paused.get(current),
+    const s=session={opened:Date.now(),key:id(t),agent,label:agents[agent],resume:paused.get(current),
       target:{address:t.Address,created:t.Created},binding:'',revision:'',ready:false,version:0,items:[],painted:false};
     paused.delete(current);
     toggle.hidden=false;
@@ -154,21 +160,61 @@ function createConversation(){
     if(follow)bottom();
     else{scroll.scrollTop=oldTop;latest.hidden=nearEnd()}
   }
+  function commands(s){
+    const q=input.value.trim().toLowerCase();
+    const matches=actions.filter(([cmd,,...agents])=>cmd.startsWith(q)&&(!agents.length||agents.includes(s.agent)));
+    s.slash=q.startsWith('/');
+    s.matches=s.slash?matches:[];
+    menu.hidden=!s.slash||!matches.length||!!s.sending||!s.available;
+    if(s.query!==q){
+      s.query=q;s.choice=0;
+      menu.replaceChildren();
+      if(s.slash)for(const [cmd,label] of matches){
+        const b=node('button');b.type='button';
+        b.append(node('code',cmd),node('span',label),icon('shell'));
+        b.onmousedown=e=>e.preventDefault();
+        b.onclick=()=>{
+          if(!valid(s)||s.sending||!s.ready)return;
+          input.value=cmd;update(s);form.requestSubmit();
+        };
+        menu.append(b);
+      }
+    }
+    for(const [i,b] of Array.from(menu.children).entries()){
+      b.disabled=!s.ready;
+      b.classList.toggle('chosen',i===s.choice);
+    }
+  }
   function update(s){
-    submit.disabled=!s.ready||s.sending||!input.value.trim();
+    commands(s);
+    submit.disabled=!s.ready||!!s.sending||!input.value.trim()||s.slash&&!s.matches.length;
     input.readOnly=!!s.sending;
     note.textContent=s.sending?'正在发送…':s.warning||s.reason||'';
+    if(s.slash&&!s.warning&&s.ready&&!s.sending)note.textContent=s.matches.length?'选择后在当前终端执行':'请在终端中执行此命令';
     back.textContent=s.warning||s.reason?'去终端':'回到终端';
-    back.hidden=!s.reason&&!s.warning;
+    back.hidden=!s.reason&&!s.warning&&!(s.slash&&!s.matches.length);
     form.hidden=!s.available&&!input.value;
   }
   function schedule(s){
     clearTimeout(s.timer);
-    if(valid(s)&&!pageActivity.hidden&&!s.sending)s.timer=setTimeout(()=>poll(s),1500);
+    if(!valid(s)||pageActivity.hidden||s.sending)return;
+    const fast=(!s.available&&Date.now()-s.opened<4000)||Date.now()<s.fastUntil;
+    const delay=fast?250:s.available&&!s.ready?700:1500;
+    s.timer=setTimeout(()=>poll(s),delay);
+  }
+  function changed(address,kind){
+    const s=session;
+    if(!valid(s)||s.target.address!==address||!['foreground','turn','status'].includes(kind))return;
+    s.fastUntil=Date.now()+1200;
+    if(!s.loading&&!s.sending&&!s.notified&&!pageActivity.hidden){
+      s.notified=true;clearTimeout(s.timer);
+      s.timer=setTimeout(()=>poll(s),80);
+    }
   }
   async function poll(s){
     if(!valid(s)||pageActivity.hidden||s.sending)return;
     clearTimeout(s.timer);
+    s.loading=true;s.notified=false;
     const stamp=++s.version;
     try{
       const data=await api({op:'chat',...s.target,revision:s.revision});
@@ -203,17 +249,22 @@ function createConversation(){
       if(!valid(s)||stamp!==s.version)return;
       if(e.status===409){close();warn('终端已变化，请重新打开对话');return}
       s.ready=false;s.reason='连接中断，将在前台自动重试…';update(s);
-    }finally{if(valid(s)&&stamp===s.version)schedule(s)}
+    }finally{if(valid(s)&&stamp===s.version){s.loading=false;schedule(s)}}
   }
   form.onsubmit=async e=>{
     e.preventDefault();
-    const s=session,text=input.value;
-    if(!valid(s)||!s.ready||s.sending||!text.trim())return;
+    const s=session;
+    if(!valid(s)||!s.ready||s.sending||!input.value.trim())return;
+    commands(s);
+    const text=s.slash?s.matches[s.choice]?.[0]:input.value;
+    if(!text)return;
     s.version++;s.sending=true;s.warning='';clearTimeout(s.timer);update(s);
     try{
       const accepted=await api({op:'chat-send',...s.target,binding:s.binding,revision:s.revision,text});
       if(accepted!==true)throw Error('未确认送达，请先核对终端');
       if(!valid(s))return;
+      if(s.slash){close();return}
+      s.fastUntil=Date.now()+2500;
       input.value='';input.style.height='';bottom();
     }catch(e){
       if(valid(s))s.warning=e.message||'未确认送达，请先核对终端';
@@ -231,6 +282,18 @@ function createConversation(){
     session.warning='';update(session);
   };
   input.onkeydown=e=>{
+    if(!menu.hidden&&!composingKey(e)){
+      const s=session;
+      if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+        e.preventDefault();
+        s.choice=(s.choice+(e.key==='ArrowUp'?-1:1)+s.matches.length)%s.matches.length;
+        commands(s);menu.children[s.choice]?.scrollIntoView({block:'nearest'});return;
+      }
+      if(e.key==='Tab'){
+        e.preventDefault();input.value=s.matches[s.choice][0];update(s);return;
+      }
+      if(e.key==='Escape'){e.preventDefault();input.value='';update(s);return}
+    }
     if(e.key==='Enter'&&!e.shiftKey&&!composingKey(e)&&(!touchMode||e.metaKey||e.ctrlKey)){
       e.preventDefault();form.requestSubmit();
     }
@@ -247,5 +310,5 @@ function createConversation(){
   });
   window.addEventListener('pagehide',()=>paused.clear());
   header();
-  return {sync,open,close,supports,opened:()=>!!session};
+  return {sync,open,close,changed,supports,opened:()=>!!session};
 }
