@@ -52,9 +52,15 @@ func mockCore() {
 		switch rpc.Method {
 		case "terminal.list":
 			out = `{"id":2,"result":{"terminals":[{"address":"t7","created_ms":101}]}}`
+			if os.Getenv("AMBER_CHAT_FIXTURE") == "1" {
+				out = `{"id":2,"result":{"terminals":[{"address":"t7","created_ms":101,"state":"live","pid":90,"argv":["shell","SECRET"],"foreground":{"name":"shell","pid":90,"cwd":"/SECRET"},"labels":{"private":"SECRET"}}]}}`
+			}
 			if os.Getenv("AMBER_ECHO_FIXTURE") == "1" {
 				out = `{"id":2,"result":{"terminals":[{"address":"t7","created_ms":101},{"address":"t8","created_ms":102}]}}`
 			}
+		case "terminal.send":
+			record("send")
+			return
 		case "terminal.attach":
 			if os.Getenv("AMBER_ECHO_FIXTURE") == "1" {
 				echoTerminal(in, p)

@@ -36,6 +36,7 @@ const paths = {
   image:'M3 4h18v16H3zM3 17l5-5 4 4 3-3 6 6M16 8h.5',
   check:'M4 12l5 5L20 6',
   sort:'M6 21V3m-4 4 4-4 4 4m8-4v18m-4-4 4 4 4-4',left:'m14 6-6 6 6 6',
+  chat:'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 3v-3a2 2 0 0 1-1-2V6a2 2 0 0 1 2-2ZM8 9h8M8 13h5',
   send:'M21 4v10H3m6-6-6 6 6 6',
   clip:'M20 11 11 20a6 6 0 0 1-8-8L13 2a4 4 0 1 1 6 6L9 18a2 2 0 0 1-3-3L16 5',
   pad:'M12 2v20m-3-17 3-3 3 3m-6 14 3 3 3-3M2 12h20M5 9l-3 3 3 3m14-6 3 3-3 3',
@@ -237,6 +238,7 @@ const label=t=>title(t)===t.Program?t.Program:title(t)+' · '+t.Program;
 const state=s=>({working:'运行中',running:'运行中',live:'在线',blocked:'待处理',waiting:'等待输入',done:'完成',error:'出错',idle:'空闲',finished:'已结束'})[s]||s;
 const spaces=workspaceCatalog(layout);
 const deck=createPaneDeck(get('stage'));
+const conversation=createConversation();
 const groups=()=>[...new Set(['默认',...spaces.names(),...rows.map(group)])];
 function warn(msg) {
   set('toast',msg);get('toast').hidden=false;
@@ -274,7 +276,7 @@ function notice(slot,text,actions=false){
   back.append('工作区');
   box.append(retry,back);
 }
-function focus(){if(!pageActivity.hidden&&active?.active()&&!document.querySelector('dialog[open]')&&get('compose').hidden)active.focus?.()}
+function focus(){if(!conversation.opened()&&!pageActivity.hidden&&active?.active()&&!document.querySelector('dialog[open]')&&get('compose').hidden)active.focus?.()}
 // Wide desktop windows have a persistent split view. The same navigation
 // tree becomes a modal drawer only on touch devices and compact screens.
 const drawer=get('drawer'),navigation=get('navigation');
@@ -749,6 +751,7 @@ function render(){
   window.keyTools?.sync(current);
   window.amberImages?.sync(current);
   const t=find(current),machine=spaces.shared?.machine||'';
+  conversation.sync(t);
   set('machine',machine||location.hostname);
   document.title=loaded?(machine||'Amber')+' · '+workspace():'Amber · 工作区';
   set('path',t?.Folder||'');
@@ -1712,6 +1715,10 @@ function showTabMenu(target,anchor,point,section='main'){
     badge.hidden=false;badge.textContent=state(item.State);badge.className='badge '+item.State;
     commands.replaceChildren();
     const count=panes.members(k).length;
+    if(conversation.supports(item))action('chat',current===k&&conversation.opened()?'回到终端':'查看对话','chat',row=>{
+      if(current===k&&conversation.opened())conversation.close();
+      else{openTab(row);conversation.open(row)}
+    });
     action('rename',count>1?'重命名窗格':'重命名标签','rename',renameTab);
     const move=action('move',count>1?'移动此窗格到工作区':'移动到工作区','move',destinations);
     move.append(node('span',group(item),'clip destinationName'),icon('right'));
@@ -1833,6 +1840,7 @@ get('path').onclick=async()=>{
 };
 get('create').onclick=()=>newTab(workspace());
 window.addEventListener('pagehide',()=>{
+  conversation.close(false);
   leaving=true;revision++;pauseNetwork();
   releaseViews();events?.close();events=null;
 });
@@ -1858,6 +1866,7 @@ window.amberWorkspace=destination=>{
       if(top.dispatchEvent(new Event('cancel',{cancelable:true})))top.close();
       return true;
     }
+    if(conversation.opened()){conversation.close();return true}
     if(!get('compose').hidden){get('discard').click();return true}
     return false;
   }

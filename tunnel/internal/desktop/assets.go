@@ -23,6 +23,7 @@ import (
 //go:embed ui/index.html ui/appearance.js ui/amber.svg ui/app.js ui/app.css ui/workspaces.js
 //go:embed ui/agent-antigravity.png ui/agent-claude.png ui/agent-codex.png ui/agent-gemini.png ui/agent-kimi.png ui/agent-opencode.png
 //go:embed ui/login.html ui/login.js ui/auth-flow.js ui/access.js
+//go:embed ui/chat.js ui/chat.css
 //go:embed ui/panes.js ui/pane-ui.js ui/panes.css
 //go:embed ui/keys.js ui/keys.css ui/key-editor.js ui/settings.js ui/settings.css ui/updates.js
 //go:embed ui/images.js ui/file-client.js ui/files.js ui/files.css ui/folders.js ui/folders.css

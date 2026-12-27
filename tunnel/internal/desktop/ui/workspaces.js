@@ -112,7 +112,8 @@ function newTab(space='默认',split=null){
     if(path&&(path===spaces.directory(chosen)||path.startsWith('~')))path=(await directoryClient.check(path)).path;
     if(split&&(paneSpace(split.key)!==chosen||!layout.open.includes(split.key)||
        panes.members(split.key).length>=terminalPanes.max))throw Error('原分屏已改变，请重新选择窗格');
-    const t=await api({op:'new',program:program.value,folder:path});
+    const chat=!mode.disabled&&mode.value==='对话';
+    const t=await api({op:'new',program:program.value+(chat?'-chat':''),folder:path});
     revision++;
     // A successful HC launch must never be repeated on a metadata conflict.
     if(!spaces.shared)layout.prefs[id(t)]={group:chosen};
@@ -122,10 +123,18 @@ function newTab(space='默认',split=null){
       catch{warn('终端已启动，分组未确认，请刷新后检查')}
     }
     if(!split||!joinPane(id(t),split.key,split.side))openTab(t);
+    if(chat&&current===id(t))conversation.open(t);
     queueRefresh();
   });
-  const program=field('程序','shell',['shell','codex','claude']);
+  const program=field('程序','shell',['shell','codex','claude','kimi','agy']);
   const workspace=field('工作区',space,groups());
+  const mode=field('打开方式','终端',['终端','对话']);
+  program.onchange=()=>{
+    mode.disabled=!!split||!['codex','claude','kimi'].includes(program.value);
+    mode.parentElement.hidden=mode.disabled;
+    if(mode.disabled)mode.value='终端';
+  };
+  program.onchange();
   if(split)workspace.disabled=true;
   const folder=pathField('起始目录',split&&find(split.key)?.Folder||startDirectory(space),'留空使用默认目录');
   workspace.onchange=()=>{folder.value=startDirectory(workspace.value);folder.removeAttribute('title')};

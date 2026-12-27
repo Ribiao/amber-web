@@ -20,7 +20,15 @@ func (c *Client) NewTab(program, folder string) error {
 		params["cwd"] = folder
 	}
 	switch program {
-	case "codex", "claude":
+	case "codex-chat", "claude-chat", "kimi-chat":
+		agent := strings.TrimSuffix(program, "-chat")
+		argv := []string{agent}
+		if agent == "codex" {
+			argv = append(argv, "--no-daemon")
+		}
+		params["argv"] = argv
+		params["labels"] = map[string]string{"amber.chat": agent}
+	case "codex", "claude", "kimi", "agy":
 		params["argv"] = []string{program}
 	case "shell":
 	default:
@@ -227,4 +235,9 @@ func (c *Client) KillTerminal(address string) error {
 		return errors.New("请选择终端")
 	}
 	return c.request(5, "terminal.kill", map[string]any{"terminal": address})
+}
+
+// SendPrompt uses HC's draft and blocked-state checks. Never force input.
+func (c *Client) SendPrompt(address, text string) error {
+	return c.request(7, "terminal.send", map[string]any{"terminal": address, "text": text})
 }

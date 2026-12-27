@@ -1,0 +1,232 @@
+// Package conversation provides a read-only projection of live local CLI sessions.
+// The caller supplies an HC snapshot, never a client-provided log path or session ID.
+package conversation
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+)
+
+type Target struct {
+	New                 bool
+	Address, Agent, Cwd string
+	Created             int64
+	PID                 int
+}
+type View struct {
+	Available bool      `json:"available"`
+	Binding   string    `json:"binding,omitempty"`
+	Revision  string    `json:"revision,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	Messages  []Message `json:"messages,omitempty"`
+	Truncated bool      `json:"truncated,omitempty"`
+	CanSend   bool      `json:"canSend"`
+}
+type source struct {
+	id, file string
+	ready    bool
+}
+
+var uuid = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+var errUnbound = errors.New("unbound")
+
+func unavailable(why string) View { return View{Reason: why} }
+func sameDir(a, b string) bool {
+	if !filepath.IsAbs(a) || !filepath.IsAbs(b) {
+		return false
+	}
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	return a == b || runtime.GOOS == "windows" && strings.EqualFold(a, b)
+}
+func metadata(root *os.Root, name string, dst any) bool {
+	f, err := regular(root, name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return json.NewDecoder(io.LimitReader(f, 1<<20)).Decode(dst) == nil
+}
+func regular(root *os.Root, name string) (*os.File, error) {
+	name = filepath.FromSlash(name)
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errUnbound
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if now, err := f.Stat(); err != nil || !os.SameFile(info, now) {
+		f.Close()
+		return nil, errUnbound
+	}
+	return f, nil
+}
+func one(root *os.Root, pattern string) string {
+	matches, err := fs.Glob(root.FS(), pattern)
+	if err != nil || len(matches) != 1 {
+		return ""
+	}
+	return matches[0]
+}
+func (t Target) fresh(start int64) bool {
+	return start >= t.Created-3000 && start <= time.Now().UnixMilli()+3000
+}
+
+func (t Target) locate(root *os.Root) source {
+	switch t.Agent {
+	case "claude":
+		var m struct {
+			PID                    int
+			SessionID, Cwd, Status string
+			StartedAt              int64
+		}
+		if !metadata(root, fmt.Sprintf("sessions/%d.json", t.PID), &m) || m.PID != t.PID || !t.fresh(m.StartedAt) || !sameDir(m.Cwd, t.Cwd) || !uuid.MatchString(m.SessionID) {
+			return source{}
+		}
+		return source{m.SessionID, one(root, "projects/*/"+m.SessionID+".jsonl"), m.Status == "idle" || m.Status == "done"}
+	case "kimi":
+		// Kimi scopes sessions to a workspace with a SHA-256 suffix. The name
+		// alone is not proof: also verify presence, state and the active PID.
+		sum := sha256.Sum256([]byte(t.Cwd))
+		p := one(root, fmt.Sprintf("sessions/wd_*_%x/session_*/presence/%d-*.json", sum[:6], t.PID))
+		var m struct {
+			PID       int
+			StartedAt int64
+		}
+		if p == "" || !metadata(root, p, &m) || m.PID != t.PID || !t.fresh(m.StartedAt) {
+			return source{}
+		}
+		dir := path.Dir(path.Dir(p))
+		var st struct {
+			ID, Cwd  string
+			Archived bool
+		}
+		if !metadata(root, dir+"/state.json", &st) || st.Archived || !sameDir(st.Cwd, t.Cwd) || st.ID != path.Base(dir) || !uuid.MatchString(strings.TrimPrefix(st.ID, "session_")) {
+			return source{}
+		}
+		return source{st.ID, dir + "/agents/main/wire.jsonl", true}
+	case "codex":
+		id, name := writer(root, t.PID)
+		if !uuid.MatchString(id) {
+			return source{}
+		}
+		if name == "" {
+			name = one(root, "sessions/????/??/??/rollout-*-"+id+".jsonl")
+		}
+		var m struct {
+			Type    string
+			Payload struct{ ID, Cwd string }
+		}
+		if name == "" || !metadata(root, name, &m) || m.Type != "session_meta" || m.Payload.ID != id || !sameDir(m.Payload.Cwd, t.Cwd) {
+			return source{}
+		}
+		return source{id, name, true}
+	}
+	return source{}
+}
+
+func (t Target) Read(previous string, sendOnly bool) View {
+	dir := map[string]string{"codex": ".codex", "claude": ".claude", "kimi": ".kimi-code"}[t.Agent]
+	if dir == "" {
+		return unavailable("此程序暂用终端查看和回复。")
+	}
+	if t.PID <= 0 || t.Created <= 0 || !filepath.IsAbs(t.Cwd) {
+		return unavailable("等待终端报告当前进程…")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return unavailable("无法定位当前用户目录。")
+	}
+	root, err := os.OpenRoot(filepath.Join(home, dir))
+	if err != nil {
+		return unavailable("尚未找到本机的会话记录。")
+	}
+	defer root.Close()
+	s := t.locate(root)
+	// Some CLIs create the first transcript only after receiving a prompt.
+	// Only HC launches explicitly marked as fresh chat sessions may bootstrap.
+	if s.file == "" && t.New && (t.Agent != "claude" || s.ready) {
+		key := fmt.Sprintf("start-%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%s/%s", t.Address, t.Created, t.PID, t.Agent, s.id))))
+		return View{Available: true, Binding: key, Revision: key, CanSend: true}
+	}
+	if s.file == "" {
+		if t.Agent == "codex" {
+			return unavailable("无法唯一确认 Codex 会话。请回终端，或新建独立的 Codex 对话。")
+		}
+		if t.Agent == "kimi" {
+			return unavailable("没有匹配的 Kimi 在线记录。请先在终端发一条消息，旧版 Kimi 可能需要升级。")
+		}
+		return unavailable("尚未确认当前会话。请先在终端发送第一条消息。")
+	}
+	f, err := regular(root, s.file)
+	if err != nil {
+		return unavailable("等待首条对话记录…")
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return unavailable("会话记录暂不可用。")
+	}
+	binding := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%s/%s", t.Address, t.Created, t.PID, t.Agent, s.id))))
+	v := View{Available: true, Binding: binding, CanSend: s.ready, Revision: fmt.Sprintf("%s-%x-%x", binding, st.Size(), st.ModTime().UnixNano())}
+	if sendOnly || previous == v.Revision {
+		return v
+	}
+	v.Messages, v.Truncated, err = readMessages(f, st.Size(), t.Agent, s.id)
+	if err != nil {
+		return unavailable("记录正在变化，请稍后重试。")
+	}
+	return v
+}
+
+// Work from the end. Never parse a torn first/last JSON record, and put
+// independent bounds on bytes read, visible text and rendered messages.
+func readMessages(f io.ReaderAt, size int64, agent, id string) ([]Message, bool, error) {
+	const window = 2 << 20
+	start := max(int64(0), size-window)
+	buf := make([]byte, size-start)
+	if _, err := f.ReadAt(buf, start); err != nil {
+		return nil, false, err
+	}
+	if start > 0 {
+		_, buf, _ = bytes.Cut(buf, []byte{'\n'})
+	}
+	end := bytes.LastIndexByte(buf, '\n')
+	messages := []Message{}
+	budget := 128 << 10
+	for end > 0 {
+		i := bytes.LastIndexByte(buf[:end], '\n')
+		line := buf[i+1 : end]
+		end = i
+		m := parse(agent, id, line)
+		if m.Text == "" {
+			continue
+		}
+		if len(messages) >= 100 || len(m.Text) > budget {
+			if len(messages) == 0 {
+				messages = append(messages, Message{Role: m.Role, Text: "（消息过长，请在终端查看）"})
+			}
+			start = 1
+			break
+		}
+		budget -= len(m.Text)
+		messages = append(messages, m)
+	}
+	for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+		messages[i], messages[j] = messages[j], messages[i]
+	}
+	return messages, start > 0, nil
+}

@@ -36,21 +36,26 @@ type server struct {
 }
 type action struct {
 	Op, Address, Program, Folder, Text string
+	Binding, Revision                  string
 	Created                            int64
 	Cols, Rows, Count                  int
 	Output                             string
 	DeferOutput                        bool
 }
+type foreground struct {
+	PID       int
+	Name, Cwd string
+	Argv      []string
+}
 type terminal struct {
+	Turn                             uint64
 	Address, Name, Title, Cwd, State string
+	PID                              int
 	Created                          int64 `json:"created_ms"`
 	Labels                           map[string]string
 	Status                           *struct{ App, State string }
-	Foreground                       *struct {
-		Name, Cwd string
-		Argv      []string
-	}
-	Argv []string
+	Foreground                       *foreground
+	Argv                             []string
 }
 type tab struct {
 	Address, Title, Group, Folder, Program, State string
@@ -215,6 +220,8 @@ func run(c *hc.Client, a action) (any, error) {
 			}
 		}
 		return out, nil
+	case "chat":
+		return lookupChat(c, a)
 	case "new":
 		var t terminal
 		if err := call(c, c.NewTab(a.Program, a.Folder), 3, &t); err != nil {
@@ -261,7 +268,13 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		// are Amber-only and must never become HC control messages.
 		a = action{Op: "list"}
 	}
-	result, err := s.request(r.Context(), a)
+	var result any
+	var err error
+	if a.Op == "chat" || a.Op == "chat-send" {
+		result, err = s.chat(r.Context(), a)
+	} else {
+		result, err = s.request(r.Context(), a)
+	}
 	if err != nil && req.Op == "list" {
 		// List failures mean HC is temporarily unavailable. Conflicts on
 		// mutations use 409 and are never blindly replayed.

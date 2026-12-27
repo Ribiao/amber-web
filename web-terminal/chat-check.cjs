@@ -1,0 +1,211 @@
+// Synthetic HC and conversations. No production service or user data is read.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const ui=path.resolve(__dirname,'../tunnel/internal/desktop/ui');
+const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+async function until(test,label){
+  for(let i=0;i<200;i++){if(test())return;await wait(20)}
+  assert.fail('timeout: '+label);
+}
+async function check(browser,touch){
+  const page=await browser.newPage({viewport:touch?{width:320,height:568}:{width:1240,height:820},
+    hasTouch:touch,isMobile:touch,colorScheme:touch?'dark':'light'});
+  page.setDefaultTimeout(6000);
+  await page.clock.install();
+  const errors=[],sent=[],external=[],wire=[];
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
+  const now=Date.now();
+  const rows=[
+    {Address:'t1',Created:now-240000,Title:'界面优化',Group:'Amber',Agent:'codex',Program:'codex',State:'done',Folder:'/demo'},
+    {Address:'t2',Created:now-780000,Title:'回归测试',Group:'Amber',Agent:'kimi',Program:'kimi',State:'done',Folder:'/demo'},
+    {Address:'t3',Created:now-480000,Title:'移动适配',Group:'Amber',Agent:'claude',Program:'claude',State:'done',Folder:'/demo'}
+  ];
+  const code='cd tunnel\ngo test ./...';
+  const chats={
+    t1:{available:true,binding:'one',canSend:true,truncated:false,messages:[
+      {role:'user',text:'怎么验证这次修改？'},
+      {role:'assistant',text:'先在仓库根目录运行 **Go 测试**。\n```sh\n'+code+'\n```\n外链 https://example.com 和 <img src="https://invalid.example/spy"> 都只显示为文字。'}
+    ]},
+    t2:{available:true,binding:'kimi-binding',canSend:false,reason:'正在回复…',truncated:false,messages:[]},
+    t3:{available:false,binding:'',canSend:false,reason:'当前会话尚未绑定',truncated:false,messages:[]}
+  };
+  let reads=0,accept=true,fail=false,hold=false,held,release;
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>{window.copied=v}}});
+    Object.defineProperty(document,'hidden',{get:()=>!!top.simulateHidden});
+  });
+  await page.route('**/*',route=>{external.push(route.request().url());return route.abort()});
+  await page.route('http://localhost/**',async route=>{
+    const file=new URL(route.request().url()).pathname.slice(1)||'index.html';
+    if(file==='api'){
+      const a=route.request().postDataJSON();
+      if(a.op==='list')return route.fulfill({json:rows});
+      if(a.op==='new'){
+        assert.equal(a.program,'codex-chat');
+        const t={Address:'t5',Created:5,Title:'新对话',Group:'Amber',Agent:'codex',Program:'codex',State:'live',Folder:'/demo'};
+        rows.push(t);chats.t5={available:true,binding:'new-binding',canSend:true,truncated:false,messages:[]};
+        return route.fulfill({json:t});
+      }
+      if(a.op==='chat'){
+        assert.deepEqual(Object.keys(a).sort(),['address','created','op','revision']);
+        reads++;
+        const chat=chats[a.address];
+        const json={...chat,revision:chat.binding+'-'+chat.messages.length};
+        if(a.revision===json.revision){delete json.messages;delete json.truncated}
+        if(hold){
+          hold=false;held();await new Promise(resolve=>{release=resolve});
+        }
+        return route.fulfill({json});
+      }
+      if(a.op==='chat-send'){
+        assert.deepEqual(Object.keys(a).sort(),['address','binding','created','op','revision','text']);
+        const chat=chats[a.address];
+        assert.equal(a.revision,chat.binding+'-'+chat.messages.length);
+        sent.push(a);
+        if(fail)return route.fulfill({status:409,body:'未确认送达，请先在终端核对'});
+        if(!accept)return route.fulfill({json:false});
+        chats[a.address].messages.push({role:'user',text:a.text});
+        return route.fulfill({json:true});
+      }
+      return route.fulfill({json:{}});
+    }
+    if(!/^[a-z0-9.-]+$/.test(file))return route.abort();
+    return route.fulfill({path:path.join(ui,file==='surface'?'surface.html':file)});
+  });
+  await page.routeWebSocket('**/events',()=>{});
+  await page.routeWebSocket('**/attach',ws=>ws.onMessage(msg=>{
+    if(typeof msg!=='string'){wire.push(msg.toString());return}
+    const data=JSON.parse(msg);
+    if(data.address)ws.send(JSON.stringify('ready'));
+  }));
+  const click=s=>touch?page.tap(s):page.click(s);
+  const hide=hidden=>page.evaluate(value=>{
+    window.simulateHidden=value;
+    for(const w of [window,...Array.from(frames)])w.document.dispatchEvent(new Event('visibilitychange'));
+  },hidden);
+  await page.goto('http://localhost/');
+  await click('.recent');
+  await page.waitForFunction(()=>active?.active());
+  assert.equal(await page.isHidden('#chatPanel'),true,'terminal is the default view');
+  assert.equal(await page.evaluate(()=>['codex','claude','kimi'].every(a=>conversation.supports({Agent:a}))),true);
+  await click('#chatToggle');
+  await page.waitForSelector('.chatCode pre');
+  assert.equal((await page.textContent('.chatCode pre')).trimEnd(),code.trimEnd());
+  assert.equal(await page.textContent('.chatText strong'),'Go 测试');
+  assert.equal(await page.locator('#chatHistory .chatText img').count(),0);
+  assert.equal(await page.locator('#chatHistory a').count(),0);
+  assert.equal(await page.evaluate(()=>document.querySelector('#chatPanel').scrollWidth<=document.querySelector('#stage').clientWidth),true);
+  assert.equal(await page.evaluate(()=>[...document.querySelectorAll('.terminalPane')].every(p=>p.inert&&p.getAttribute('aria-hidden')==='true')),true);
+  await page.evaluate(()=>focus());
+  assert.equal(await page.evaluate(()=>get('chatPanel').contains(document.activeElement)),true,'covered terminal must not take focus');
+  await page.keyboard.type('不得进入终端');
+  assert.deepEqual(wire,[]);
+  if(touch)assert.ok((await page.locator('#chatToggle').boundingBox()).height>=36);
+  if(process.env.AMBER_CHAT_SHOTS)await page.screenshot({path:path.join(process.env.AMBER_CHAT_SHOTS,(touch?'phone':'desktop')+'.png')});
+
+  const initialReads=reads;
+  await page.clock.fastForward(1400);
+  assert.equal(reads,initialReads,'polling must wait for 1500ms');
+  await page.clock.fastForward(100);
+  await until(()=>reads===initialReads+1,'first foreground poll');
+  await page.clock.fastForward(1500);
+  await until(()=>reads===initialReads+2,'second foreground poll');
+  await hide(true);
+  const hiddenReads=reads;
+  await page.clock.fastForward(12000);
+  assert.equal(reads,hiddenReads,'background polling must stop');
+  await hide(false);
+  await until(()=>reads===hiddenReads+1,'immediate foreground refresh');
+
+  await click('.chatCode button');
+  assert.equal(await page.evaluate(()=>window.copied.trimEnd()),code.trimEnd());
+  const input=page.locator('#chatInput');
+  await input.fill('<img src="https://invalid.example/spy">');
+  await click('#chatSubmit');
+  await page.waitForFunction(()=>document.querySelectorAll('#chatHistory article').length===3);
+  assert.equal(sent.length,1);assert.equal(sent[0].binding,'one');
+  assert.equal(await page.locator('.question img').count(),0);
+  assert.equal(await page.evaluate(()=>JSON.stringify(localStorage).includes('/spy')),false);
+  assert.deepEqual(wire,[],'chat submission must not write to the terminal');
+
+  fail=true;
+  await input.fill('保留草稿');
+  await click('#chatSubmit');
+  await page.waitForFunction(()=>document.querySelector('#chatNote').textContent.includes('未确认'));
+  assert.equal(await input.inputValue(),'保留草稿');
+  await page.clock.fastForward(5000);
+  assert.equal(sent.length,2,'a failed submission must never retry automatically');
+  fail=false;accept=false;
+  await click('#chatSubmit');
+  await page.waitForFunction(()=>document.querySelector('#chatNote').textContent.includes('未确认'));
+  assert.equal(await input.inputValue(),'保留草稿','a false acknowledgement must preserve the draft');
+  assert.equal(sent.length,3);
+  accept=true;
+
+  Object.assign(chats.t1,{binding:'two',canSend:false,reason:'需要确认，请回到终端处理'});
+  chats.t1.messages.push({role:'assistant',text:'```sh\n'+'echo abc '.repeat(20)+'\n```'});
+  for(let i=0;i<30;i++)chats.t1.messages.push({role:'assistant',text:'模拟回复 '+i});
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(()=>document.querySelectorAll('#chatHistory article').length>30);
+  assert.equal(await input.inputValue(),'','binding changes must clear drafts');
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  assert.match(await page.textContent('#chatNote'),/终端处理/);
+  assert.equal(await page.textContent('#chatReturn'),'去终端');
+  assert.ok(await page.evaluate(()=>get('chatPanel').scrollWidth<=get('stage').clientWidth));
+  await page.evaluate(()=>{document.querySelector('#chatScroll').scrollTop=84});
+  chats.t1.messages.push({role:'assistant',text:'增加一条'});
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(()=>document.querySelector('#chatHistory').textContent.includes('增加一条'));
+  assert.equal(await page.evaluate(()=>document.querySelector('#chatScroll').scrollTop),84,'reading history must not jump');
+  assert.equal(await page.isVisible('#chatLatest'),true);
+  await click('#chatLatest');
+  assert.equal(await page.evaluate(()=>get('chatScroll').scrollHeight-get('chatScroll').clientHeight-get('chatScroll').scrollTop<2),true);
+
+  await click('#chatToggle');
+  assert.equal(await page.locator('#chatHistory article').count(),0);
+  assert.equal(await page.evaluate(()=>[...document.querySelectorAll('.terminalPane')].every(p=>!p.inert&&!p.hasAttribute('aria-hidden'))),true);
+  const closedReads=reads;
+  await page.clock.fastForward(5000);
+  assert.equal(reads,closedReads,'closed conversations must stop polling');
+
+  const started=new Promise(resolve=>{held=resolve});
+  hold=true;
+  await click('#chatToggle');await started;
+  await page.evaluate(()=>openTab(rows[1]));
+  release();
+  await page.waitForFunction(()=>current==='t2#'+rows[1].Created);
+  assert.equal(await page.isHidden('#chatPanel'),true);
+  assert.equal(await page.textContent('#chatHistory'),'','a stale response must not cross terminals');
+
+  await page.evaluate(()=>openTab(rows[2]));
+  await page.evaluate(()=>showTabMenu(rows[2],document.querySelector('.tabTarget')));
+  assert.match(await page.textContent('[data-action=chat]'),/查看对话/);
+  await click('[data-action=chat]');
+  await page.waitForSelector('.chatEmpty');
+  assert.match(await page.textContent('.chatEmpty'),/Claude/);
+  assert.match(await page.textContent('.chatEmpty'),/当前会话尚未绑定/);
+  await click('.chatEmpty button');
+  assert.equal(await page.isHidden('#chatPanel'),true);
+
+  await page.evaluate(()=>newTab('Amber'));
+  const options=await page.locator('#fields select').nth(0).locator('option').allTextContents();
+  assert.deepEqual(options,['shell','codex','claude','kimi','agy']);
+  await page.locator('#fields select').nth(0).selectOption('codex');
+  await page.locator('#fields select').nth(2).selectOption('对话');
+  await click('#confirm');
+  await page.waitForFunction(()=>current==='t5#5'&&!get('chatPanel').hidden);
+  assert.match(await page.locator('#chatInput').getAttribute('placeholder'),/Codex/);
+  rows.pop();
+  await page.evaluate(()=>refresh());
+  await page.waitForFunction(()=>!current);
+  assert.equal(await page.textContent('#chatHistory'),'','ending a terminal must clear its conversation');
+  assert.equal(await page.isHidden('#chatPanel'),true);
+  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
+  console.log('PASS',touch?'touch':'desktop','chat protocol, polling, focus, copy, drafts, scroll, stale responses and launch');
+  await page.close();
+}
+(async()=>{
+  const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
+  try{await check(browser,false);await check(browser,true)}finally{await browser.close()}
+})();
