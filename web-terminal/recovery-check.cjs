@@ -4,9 +4,9 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const ui=path.resolve(__dirname,'../tunnel/internal/desktop/ui');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function until(test){
+async function until(test,label){
   for(let i=0;i<200;i++){if(test())return;await wait(20)}
-  assert.fail('timeout: '+test);
+  assert.fail('timeout: '+(label||test));
 }
 async function fixture(browser,{phone=false,memory=8,legacy=false,resources=false,realNavigation=false,start=true}={}){
   const page=await browser.newPage({
@@ -30,6 +30,11 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,resources=fals
   },memory);
   await page.route('http://amber.test/**',route=>{
     const name=new URL(route.request().url()).pathname.slice(1)||'index.html';
+    if(name==='version.json'){
+      assert.equal(route.request().method(),'HEAD');
+      peer.reachability=(peer.reachability||0)+1;
+      return peer.reachable?route.fulfill({status:200,body:''}):route.abort();
+    }
     if(name==='ghostty-vt.wasm'){
       peer.engines++;
       if(peer.engineDown)return route.fulfill({status:503,body:'offline'});
@@ -62,7 +67,8 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,resources=fals
       }else if(data.op==='probe'){
         state.checks++;
         if(!peer.ignore.has(channel))ws.send('"alive"');
-      }else if(data.op!=='size')peer.errors.push('unexpected '+m);
+      }else if(data.op==='size')state.sizes=(state.sizes||0)+1;
+      else peer.errors.push('unexpected '+m);
     });
   });
   await page.goto('http://amber.test/?zstd=0');
@@ -81,6 +87,58 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,resources=fals
   }
   if(start)await open(1);
   return {page,peer,open,hide,close,terminals};
+}
+async function desktopDensity(browser){
+  const {page,peer,open,hide,close}=await fixture(browser,{realNavigation:true});
+  const session=await page.context().newCDPSession(page);
+  // Headless Chromium needs a layout change to dispatch resolution events.
+  // One pixel leaves the terminal grid unchanged.
+  const display=(deviceScaleFactor,width=1439+deviceScaleFactor)=>session.send('Emulation.setDeviceMetricsOverride',
+    {width,height:840,deviceScaleFactor,mobile:false});
+  const pinch=pageScaleFactor=>session.send('Emulation.setPageScaleFactor',{pageScaleFactor});
+  const density=ratio=>page.waitForFunction(r=>{
+    const canvas=active.frame.contentDocument.querySelector('#term canvas');
+    return canvas.clientWidth>0&&canvas.width===canvas.clientWidth*r&&canvas.height===canvas.clientHeight*r;
+  },ratio);
+  await display(1);
+  await page.evaluate(()=>commitWidth(200));
+  const stream=peer.streams[0];
+  await until(()=>stream.sizes>0,'settled wide desktop layout');
+  const {cols,sizes}=stream;
+  stream.ws.send(Buffer.from('Zoom 123 示例'));
+  await until(()=>stream.credit>0);
+  await page.waitForFunction(()=>active.frame.contentWindow.glyphs>0);
+  await density(1);
+  const initial=await page.evaluate(()=>[get('dims').textContent,active.frame.contentWindow.glyphs]);
+  // Moving to Retina without changing rows or columns must still repaint.
+  await display(2);
+  await density(2);
+  await page.waitForFunction(n=>active.frame.contentWindow.glyphs>n,initial[1]);
+  assert.equal(await page.textContent('#dims'),initial[0]);
+  assert.equal(stream.sizes,sizes);
+  await pinch(1.73);
+  await density(4);
+  assert.deepEqual(await page.evaluate(()=>[get('pinchHint').hidden,get('pinchScale').textContent,fontSize()]),
+    [false,'173%',14]);
+  await until(()=>stream.cols<cols,'narrower grid after pinch');
+  await open(2);
+  await pinch(1);
+  await density(2);
+  await open(1);
+  await density(2);
+  await page.waitForFunction(d=>get('dims').textContent===d,initial[0]);
+  assert.ok(await page.evaluate(()=>get('pinchHint').hidden));
+  await display(1);
+  await density(1);
+  // A scale change while backgrounded may have no resize event at all.
+  await hide(true);
+  await display(2,1440);
+  await hide(false);
+  await density(2);
+  assert.equal(peer.streams.length,2);
+  assert.deepEqual(peer.inputs,[]);
+  await close();
+  console.log('PASS desktop screen density, pinch, parked tab and reset without reattaching');
 }
 async function resourceBar(browser){
   const {page,peer,hide,close}=await fixture(browser,{resources:true});
@@ -438,6 +496,8 @@ async function recovery(browser,phone){
   await open(1);
   assert.ok(await page.evaluate(v=>active===v,first));
   await first.dispose();
+  if(phone)await until(()=>live.checks===1);
+  const expected=phone?2:1;
   await hide(true);
   await page.clock.fastForward(6100);
   const count=await page.evaluate(()=>active.frame.contentWindow.glyphs);
@@ -447,7 +507,7 @@ async function recovery(browser,phone){
   assert.equal(live.credit,0);
   assert.equal(await page.evaluate(()=>active.frame.contentWindow.glyphs),count);
   await hide(false);
-  await until(()=>live.credit===5&&live.checks===1&&events.checks===1);
+  await until(()=>live.credit===5&&live.checks===expected&&events.checks===1);
   await page.clock.fastForward(7000);
   assert.equal(peer.streams.length,1);
   assert.equal(peer.events.length,1);
@@ -458,7 +518,7 @@ async function recovery(browser,phone){
   await page.clock.fastForward(10000);
   await hide(false);
   await until(()=>peer.streams[1].checks===1);
-  assert.equal(live.checks,1);
+  assert.equal(live.checks,expected);
   assert.equal(live.credit,5);
   await open(1);
   await until(()=>live.credit===9);
@@ -527,6 +587,70 @@ async function androidHost(browser){
   await close();
   console.log('PASS Android host-only pause, rotation, overlapping visibility events and deferred reconnect');
 }
+async function mobileHalfOpenResume(browser){
+  const {page,peer,hide,close}=await fixture(browser,{phone:true});
+  const live=peer.streams[0],events=peer.events[0];
+  await page.evaluate(()=>active.typeText('x'));
+  await until(()=>peer.inputs.length===1);
+
+  await hide(true);await page.clock.fastForward(400);await hide(false);
+  await until(()=>live.checks===1&&events.checks===1);
+  // Ordered messages after both replies make it safe to advance the clock.
+  const lists=peer.lists;
+  live.ws.send(Buffer.from('a'));
+  events.ws.send('["","workspaces"]');
+  await until(()=>live.credit===1&&peer.lists>lists);
+  await page.clock.fastForward(2500);
+  assert.deepEqual([peer.streams.length,peer.events.length],[1,1],'a healthy short switch must stay connected');
+
+  peer.ignore.add('attach');peer.ignore.add('events');
+  await hide(true);await page.clock.fastForward(2000);await hide(false);
+  const residual=Buffer.from('synthetic-background-output');
+  live.ws.send(residual);
+  events.ws.send('["t1","done"]');
+  await until(()=>live.credit===1+residual.length,'the stale attach payload must arrive after resume');
+  await page.clock.fastForward(2500);
+  await until(()=>peer.streams.length===2&&peer.events.length===2,
+    'both half-open sockets must reconnect within 2500ms of the foreground return');
+  await page.waitForFunction(()=>active?.active()&&events?.readyState===1);
+  assert.equal(live.checks,2,'attach must be probed after the two-second background switch');
+  assert.equal(events.checks,2,'events must be probed after the two-second background switch');
+  assert.equal(peer.streams[1].key,live.key);
+  assert.deepEqual(peer.inputs,['x'],'recovery must not replay old input');
+  await page.evaluate(()=>active.typeText('y'));
+  peer.streams[1].ws.send(Buffer.from('new'));
+  await until(()=>peer.inputs.length===2&&peer.streams[1].credit===3);
+  assert.deepEqual(peer.inputs,['x','y']);
+  await close();
+  console.log('PASS phone two-second half-open resume, stale output, 2500ms takeover, healthy short switch and no input replay');
+}
+async function missedOnline(browser){
+  const {page,peer,hide,close}=await fixture(browser,{phone:true});
+  const live=peer.streams[0],events=peer.events[0];
+  await hide(true);
+  await page.evaluate(()=>dispatchEvent(new Event('offline')));
+  await page.clock.fastForward(30000);
+  assert.equal(peer.reachability,undefined);
+  peer.reachable=true;
+  peer.ignore.add('attach');
+  await hide(false);
+  await until(()=>live.checks===1&&events.checks===1);
+  // A second return must require a fresh response on the same connection.
+  await hide(true);await page.clock.fastForward(700);await hide(false);
+  await until(()=>live.checks===2&&events.checks===2);
+  live.ws.send('"alive"');
+  live.ws.send(Buffer.from('delayed'));
+  await until(()=>live.credit===7);
+  await page.clock.fastForward(2100);
+  await until(()=>peer.streams.length===2);
+  await page.waitForFunction(()=>active?.active());
+  assert.equal(peer.reachability,1);
+  assert.equal(peer.events.length,1);
+  assert.equal(peer.streams[1].key,live.key);
+  assert.deepEqual(peer.inputs,[]);
+  await close();
+  console.log('PASS missed online event, late probe reply and independent attach recovery');
+}
 async function stale(browser,legacy){
   const {page,peer,hide,close}=await fixture(browser,{legacy});
   peer.ignore.add('attach');peer.ignore.add('events');
@@ -545,6 +669,46 @@ async function stale(browser,legacy){
   await close();
   console.log('PASS',legacy?'old server without probes':'half-open connection recovery','and terminal refusal');
 }
+async function lateForegroundDisconnect(browser){
+  const {page,peer,hide,close}=await fixture(browser,{phone:true});
+  const stream=peer.streams[0];
+  await page.evaluate(()=>active.typeText('x'));
+  await until(()=>peer.inputs.length===1);
+  const glyphs=await page.evaluate(()=>active.frame.contentWindow.glyphs);
+  stream.ws.send(Buffer.from('painted'));
+  await until(()=>stream.credit===7);
+  await page.waitForFunction(n=>active.frame.contentWindow.glyphs>n,glyphs);
+  await page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  const previous=await page.evaluateHandle(()=>active.frame);
+
+  await page.clock.pauseAt(await page.evaluate(()=>Date.now()+100));
+  await hide(true);await hide(false);
+  await stream.ws.close({code:1000});
+  await page.clock.runFor(200);
+  await until(()=>peer.streams.length===2,'foreground loss must reconnect without the old 450ms delay');
+  await page.clock.runFor(40);
+  await page.waitForFunction(()=>active?.active());
+  assert.equal(peer.events.length,1);
+  assert.equal(peer.streams.length,2,'a single return must create exactly one replacement');
+  assert.equal(peer.streams[1].key,stream.key);
+  assert.equal(await page.locator('#notice button').count(),0,'handoff must not expose retry actions');
+  assert.ok(await page.evaluate(old=>old.isConnected&&old.inert&&old.classList.contains('lastScreen')&&
+    old!==active.frame&&get('notice').hidden&&getComputedStyle(active.frame).pointerEvents==='none',previous));
+  assert.deepEqual(peer.inputs,['x'],'the replacement must not replay old input');
+  await previous.dispose();
+  // A second failure is an outage, not another wake. Restore the normal
+  // controls and backoff even when the failure follows immediately.
+  await peer.streams[1].ws.close({code:1000});
+  await page.locator('#notice button').first().waitFor({state:'attached'});
+  await page.clock.runFor(100);
+  assert.equal(await page.locator('#notice button').count(),2);
+  assert.equal(peer.streams.length,2);
+  await page.clock.runFor(1000);
+  await until(()=>peer.streams.length===3);
+  assert.deepEqual(peer.inputs,['x']);
+  await close();
+  console.log('PASS painted phone foreground disconnect, sub-200ms single takeover, quiet handoff and no input replay');
+}
 async function handoff(browser){
   const {page,peer,hide,open,close}=await fixture(browser,{phone:true});
   async function interrupt(text){
@@ -559,6 +723,7 @@ async function handoff(browser){
     await hide(true);
     await stream.ws.close({code:1000});
     await page.waitForFunction(()=>!active.active());
+    assert.ok(await page.evaluate(()=>get('notice').hidden),'background snapshot must not show recovery controls');
     await hide(false);
     await page.waitForFunction(()=>active?.active());
     assert.ok(await page.evaluate(old=>old.inert&&old.isConnected&&old!==active.frame&&
@@ -574,14 +739,26 @@ async function handoff(browser){
   assert.ok(await page.evaluate(()=>active.frame.contentWindow.glyphs>0&&
     getComputedStyle(active.frame).pointerEvents!=='none'));
   await interrupt('background');
-  await page.clock.fastForward(500);
-  assert.equal(await page.locator('iframe.lastScreen').count(),0,'empty recovery must release old pixels');
+  await page.clock.fastForward(650);
+  assert.equal(await page.locator('iframe.lastScreen').count(),1,'a 650ms first frame must keep the old pixels');
+  assert.ok(await page.evaluate(()=>{
+    const old=document.querySelector('iframe.lastScreen');
+    return old?.inert&&get('notice').hidden&&!get('notice').querySelector('button')&&
+      getComputedStyle(active.frame).pointerEvents==='none';
+  }),'an unpainted replacement must be quiet and block interaction with lower layers');
+  const delayed=peer.streams.at(-1);
+  delayed.ws.send(Buffer.from('delayed'));
+  await until(()=>delayed.credit===7);
+  await page.waitForFunction(()=>!document.querySelector('.lastScreen'));
+  await interrupt('empty');
+  await page.clock.fastForward(1800);
+  assert.equal(await page.locator('iframe.lastScreen').count(),0,'phone empty recovery must release old pixels after 1800ms');
   await interrupt('old tab');
   await open(2);
   assert.equal(await page.locator('iframe.lastScreen').count(),0,'never carry pixels to a different tab');
   assert.deepEqual(peer.inputs,[]);
   await close();
-  console.log('PASS suspended screen retained to first paint, bounded timeout and immediate disposal on switch');
+  console.log('PASS suspended screen through 650ms first paint, quiet input shield, 1800ms empty timeout and tab disposal');
 }
 async function historyNavigation(browser){
   const {page,peer,open,close,terminals}=await fixture(browser,{realNavigation:true});
@@ -648,6 +825,10 @@ async function historyReturn(browser){
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
   try{
+    await desktopDensity(browser);
+    await lateForegroundDisconnect(browser);
+    await mobileHalfOpenResume(browser);
+    await missedOnline(browser);
     await mobileCatchUp(browser);
     await stalledPreview(browser);
     await initialPaint(browser);
