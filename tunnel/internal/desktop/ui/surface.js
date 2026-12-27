@@ -266,6 +266,7 @@ window.amberTerminal = {
     if(owner.active())owner.tools()?.tap(point,owner);
   },
   touchMode,
+  desktopViewport:touchMode?null:parent.visualViewport,
   // Frames opened by an older workspace still use an isolated parser.
   engine:owner.engine || WebAssembly.compileStreaming(fetch('ghostty-vt.wasm'+new URL(document.currentScript.src).search)),
   pictures:owner.pictures,

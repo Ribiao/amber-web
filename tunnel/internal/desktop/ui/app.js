@@ -128,6 +128,8 @@ function bindViewport(){
       if(width!==zoomWidth){
         zoomWidth=width;
         root.classList.toggle('zoomed',zoomed);
+        get('pinchHint').hidden=!zoomed;
+        if(zoomed)set('pinchScale',Math.round(viewport.scale*100)+'%');
         if(zoomed)root.style.setProperty('--view-width',width+'px');
         else for(const axis of ['width','left','top'])root.style.removeProperty('--view-'+axis);
         if(wasDrawer!==useDrawer())placeNavigation();
@@ -834,15 +836,35 @@ function queueRefresh(delay=450){
     if(pageActivity.hidden||offline)pendingRefresh=true;else refresh();
   },delay);
 }
+let reachability;
 function reachedHost(){
   // A successful private-network request outweighs an OS offline hint.
-  if(offline){offline=false;queueMicrotask(()=>resumeNetwork(false))}
+  if(offline){offline=false;queueMicrotask(()=>resumeNetwork(true))}
+}
+async function checkReachability(){
+  // The WebView can miss 'online' while frozen. Check this origin once on
+  // return without loading a workspace or depending on public Internet.
+  if(reachability||leaving||pageActivity.hidden)return;
+  const request=reachability=new AbortController();
+  const timeout=setTimeout(()=>request.abort(),3000);
+  try{
+    const res=await fetch('/version.json',{method:'HEAD',cache:'no-store',
+      redirect:'error',signal:request.signal});
+    if(request.signal.aborted||!offline||leaving||pageActivity.hidden)return;
+    if(res.ok)reachedHost();
+    else if(res.status===401)window.checkAccess?.();
+  }catch{/* Keep retries paused until the next return or network event. */}
+  finally{
+    clearTimeout(timeout);
+    if(reachability===request)reachability=null;
+  }
 }
 function canWatch(){
   return !leaving&&!offline&&loaded&&(!pageActivity.hidden||
     layout.notify&&window.Notification?.permission==='granted');
 }
 function pauseNetwork(){
+  reachability?.abort();reachability=null;
   hostUsage.stop();
   if(refreshTimer){clearTimeout(refreshTimer);refreshTimer=null;pendingRefresh=true}
   if(!canWatch())clearTimeout(eventTimer);
@@ -868,9 +890,10 @@ pageActivity.addEventListener('change',()=>{
     hiddenSince=Date.now();
     pauseNetwork();
   }else{
-    const check=hiddenSince&&Date.now()-hiddenSince>=5000;
+    const check=touchMode||Date.now()-hiddenSince>=5000;
     hiddenSince=0;
-    resumeNetwork(check);
+    if(offline)checkReachability();
+    else resumeNetwork(check);
   }
   if(!pageActivity.hidden&&!leaving)deck.update();
   eachView(v=>v.syncActivity());
@@ -878,28 +901,38 @@ pageActivity.addEventListener('change',()=>{
 window.addEventListener('offline',()=>{if(!localHost){offline=true;pauseNetwork()}});
 window.addEventListener('online',()=>{offline=false;resumeNetwork(true)});
 
-// A half-open TCP connection may still look OPEN to the browser. Probe
-// only the foreground sockets. Any incoming traffic proves liveness.
+const mobileProbeMs=1800;
+// A half-open TCP connection may still look OPEN to the browser. Only a
+// round trip proves liveness. Buffered output can arrive after a resume.
 function socket(path,stale){
   const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/'+path);
-  let timer;
+  let timer,pendingProbes=0,wakeUntil=0;
+  // Android sometimes delivers the old socket's close after visibilitychange.
+  // Only that existing socket gets a fast retry. Its replacement starts cold.
+  ws.justResumed=()=>performance.now()<wakeUntil;
   ws.cancelProbe=()=>{clearTimeout(timer);timer=null};
   ws.addEventListener('close',ws.cancelProbe);
   if(path==='events'&&location.protocol==='https:')ws.addEventListener('close',()=>window.checkAccess?.());
   ws.addEventListener('message',e=>{
     if(offline)reachedHost();
-    if(timer)ws.cancelProbe();
-    if(e.data==='"alive"')e.stopImmediatePropagation();
+    if(e.data!=='"alive"')return;
+    e.stopImmediatePropagation();
+    // The server answers each probe in order. A late reply to a check
+    // cancelled by another pause must not satisfy the current one.
+    if(pendingProbes>0)pendingProbes--;
+    if(!pendingProbes)ws.cancelProbe();
   });
   ws.probe=()=>{
+    if(touchMode&&ws.readyState!==WebSocket.CONNECTING)wakeUntil=performance.now()+mobileProbeMs;
     if(!resumeChecks||timer||pageActivity.hidden||ws.readyState!==WebSocket.OPEN)return;
     ws.send(JSON.stringify({op:'probe'}));
+    pendingProbes++;
     timer=setTimeout(()=>{
       timer=null;
       if(pageActivity.hidden||leaving||ws.readyState!==WebSocket.OPEN)return;
       ws.close(4000,'resume timeout');
       stale(ws);
-    },5000);
+    },touchMode?mobileProbeMs:5000);
   };
   return ws;
 }
@@ -992,7 +1025,9 @@ function watch() {
   ws.onclose=()=>{
     if(events!==ws||leaving||!loaded)return;
     hostUsage.stop();
-    events=null;status('正在恢复状态同步','blocked');
+    events=null;
+    if(ws.justResumed()&&!pageActivity.hidden&&canWatch()){watch();return}
+    status('正在恢复状态同步','blocked');
     if(!canWatch())return;
     eventTimer=setTimeout(watch,eventDelay);eventDelay=Math.min(20000,eventDelay*2);
   };
@@ -1137,7 +1172,7 @@ function attachPane(slot,retries=0){
   if(lastScreen)screenTimer=setTimeout(()=>{
     releaseScreen();
     if(visible()&&!ready)notice(slot,'正在恢复 '+t.Address+' · 输入已暂停',true);
-  },400);
+  },touchMode?1600:400);
   const encode=new TextEncoder();
   const batches=window.createTerminalBatcher({
     mobile:touchMode,
@@ -1175,6 +1210,12 @@ function attachPane(slot,retries=0){
       failed(code===4004?'HC 未能接入 '+t.Address:code===4001?'终端已结束':'终端请求被拒绝');return;
     }
     interrupted=true;
+    // Leave the background snapshot clean until the foreground can retry.
+    if(touchMode&&pageActivity.hidden)return;
+    if(!pageActivity.hidden&&!offline&&ws?.justResumed()){
+      retryNow();
+      return;
+    }
     notice(slot,'正在恢复 '+t.Address+' · 输入已暂停',true);
     if(pageActivity.hidden||offline)return;
     // Back off only while visible. A long outage must not exhaust a
@@ -1224,6 +1265,7 @@ function attachPane(slot,retries=0){
         batches.pause();
         term?.suspendTerminal?.();
       }else{
+        if(interrupted&&offline)notice(slot,'等待网络恢复 · 输入已暂停',true);
         term?.resumeTerminal?.(true);
         batches.resume();
       }
@@ -1234,7 +1276,7 @@ function attachPane(slot,retries=0){
     },
     resumeRecovery(check){
       if(interrupted)retryNow();
-      else if(check&&visible()&&view.connected())ws.probe();
+      else if(check&&visible()&&ready)ws.probe();
     },
     pause(){
       releaseScreen();
@@ -1253,7 +1295,7 @@ function attachPane(slot,retries=0){
       view.contrast();
       if(!pageActivity.hidden){
         frame.contentWindow.resumeTerminal?.(true);
-        view.resumeRecovery(Date.now()-parkedAt>=5000);
+        view.resumeRecovery(touchMode||Date.now()-parkedAt>=5000);
         batches.resume();
       }
     },

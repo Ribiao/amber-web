@@ -171,7 +171,17 @@ p{color:var(--muted);line-height:1.65;margin:0 0 15px}
 .primary:hover{background:color-mix(in srgb,var(--accent) 80%,white)}
 #shortcuts{margin-top:21px;font-size:12px}
 iframe{position:absolute;inset:0;border:0;width:100%;height:100%;background:#121619}
+.paneBody{background:#121619}
+.paneBody>iframe{color-scheme:dark}
 iframe.lastScreen{z-index:1}
+/* Brief handoffs stay visually still. Longer ones get a non-blocking hint. */
+@media(pointer:coarse){
+  .paneBody:has(>iframe.lastScreen)::after{
+    content:"同步中";position:absolute;top:9px;right:10px;z-index:2;pointer-events:none;
+    padding:4px 9px;border-radius:8px;font-size:12px;color:#ffdaaa;
+    background:#242b32f2;border:1px solid #ffffff20;animation:showPending .12s .8s backwards
+  }
+}
 .inTerminal .paneNotice:not(:has(button)){animation:showPending .12s .35s backwards}
 /* Don't send a tap on the frozen view to the new surface underneath. */
 iframe.lastScreen,iframe.lastScreen~iframe{pointer-events:none}

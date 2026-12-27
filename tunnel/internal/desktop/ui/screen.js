@@ -1002,6 +1002,19 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       repaint = true;
       invalidate();
     };
+    // An iframe's own visualViewport stays at 1 during a desktop pinch.
+    // Ghostty reallocates on every frame if a cell spans fractional pixels.
+    const desktopViewport = window.amberTerminal.desktopViewport;
+    function backingScale() {
+      const native = window.devicePixelRatio || renderer.devicePixelRatio;
+      if (!Number.isFinite(native)) return renderer.devicePixelRatio;
+      const dpr = desktopViewport
+        ? Math.min(4, Math.max(1, native * Math.max(1, desktopViewport.scale || 1))) : native;
+      const m = renderer.metrics;
+      if (Number.isInteger(dpr) || (m && Number.isInteger(m.width * dpr) && Number.isInteger(m.height * dpr)))
+        return dpr;
+      return desktopViewport ? Math.ceil(dpr) : Math.max(1, Math.min(2, Math.round(dpr)));
+    }
     function fitGlyphs() {
       if (!renderer || typeof renderer.resize !== 'function') return;
       const metrics = renderer.metrics;
@@ -1029,12 +1042,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
             (metrics.height - ascent) / (emoji.actualBoundingBoxDescent || 1));
         }
       }
-      // Match native resolution only if each cell maps to whole pixels.
-      // Otherwise Ghostty may reallocate its canvas on every redraw.
-      const dpr = window.devicePixelRatio || renderer.devicePixelRatio;
-      if (!Number.isFinite(dpr)) return;
-      const exact = metrics && Number.isInteger(metrics.width * dpr) && Number.isInteger(metrics.height * dpr);
-      const scale = exact || Number.isInteger(dpr) ? dpr : Math.max(1, Math.min(2, Math.round(dpr)));
+      const scale = backingScale();
       if (scale === renderer.devicePixelRatio && oldWidth === metrics?.width && oldHeight === metrics?.height &&
           oldBaseline === metrics?.baseline) return;
       renderer.devicePixelRatio = scale;
@@ -1209,7 +1217,13 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     }
     // Both paint paths use Ghostty's dirty rows, cursor, image layers,
     // synchronized update handling and native IME anchor.
-    let paintDeferred = false;
+    let paintDeferred = false, checkDensity = false;
+    function refreshDensity() {
+      if (desktopViewport && !stopped && !parked && backingScale() !== renderer.devicePixelRatio) {
+        checkDensity = true;
+        invalidate();
+      }
+    }
     function draw() {
       paint = null;
       cancelEcho();
@@ -1217,6 +1231,17 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       const started = performance.now();
       const offset = term.getViewportY();
       if (remote?.needHistory(invalidate)) return;
+      // Replacing the buffer clears it. Wait for a drawable frame so the
+      // last picture survives a delayed worker or synchronized update.
+      if (checkDensity) {
+        checkDensity = false;
+        const scale = backingScale();
+        if (scale !== renderer.devicePixelRatio) {
+          renderer.devicePixelRatio = scale;
+          renderer.resize(term.cols, term.rows);
+          repaint = true;
+        }
+      }
       selectionAnchor?.reconcile();
       paintDeferred = false;
       const redrawLayers = graphics?.prepare(offset);
@@ -1301,6 +1326,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
         invalidate();
       });
       window.addEventListener('focus', invalidate);
+      if (desktopViewport) window.addEventListener('focus', refreshDensity);
       invalidate();
     }
 
@@ -1894,6 +1920,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     }
     function resumePainting() {
       if (parked || document.hidden) return;
+      refreshDensity();
       if (missedPaint) invalidate();
       panel.resume();
     }
@@ -1917,7 +1944,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       const size = fit.proposeDimensions();
       if (!size || size.cols < 2 || size.rows < 1) return;
       const id = size.cols + 'x' + size.rows;
-      if (id === previous) return;
+      if (id === previous) return refreshDensity();
       previous = id;
       if(remote)return remote.enqueue(()=>applySize(size));
       applySize(size);
@@ -1932,6 +1959,9 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       panel.clearRight();
       const oldHistory = term.getScrollbackLength();
       if(remote)await remote.resize(size.cols,size.rows);
+      // Allocate once at the new grid dimensions, never at the old size
+      // multiplied by the new pinch scale.
+      if (desktopViewport) renderer.devicePixelRatio = backingScale();
       term.resize(size.cols, size.rows);
       selectionAnchor?.output();
       graphics?.resize(term.getScrollbackLength()-oldHistory);
@@ -1947,12 +1977,26 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       invalidate();
       resize();
     };
-    let pending = 0;
-    const observer = new ResizeObserver(() => {
+    let pending = 0, densityMedia;
+    function scheduleResize() {
+      if (stopped || parked) return;
       clearTimeout(pending);
       pending = setTimeout(resize, 80);
-    });
+    }
+    function densityChanged() {
+      bindDensity();
+      scheduleResize();
+    }
+    function bindDensity() {
+      if (!desktopViewport) return;
+      densityMedia?.removeEventListener('change', densityChanged);
+      densityMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+      densityMedia.addEventListener('change', densityChanged);
+    }
+    const observer = new ResizeObserver(scheduleResize);
     observer.observe(el);
+    desktopViewport?.addEventListener('resize', scheduleResize);
+    bindDensity();
     window.addEventListener('pagehide', () => {
       stopped = true;
       clearTimeout(pending);
@@ -1964,6 +2008,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       panel.reset();
       clearTimeout(hintTimer);
       observer.disconnect();
+      desktopViewport?.removeEventListener('resize', scheduleResize);
+      densityMedia?.removeEventListener('change', densityChanged);
       graphics?.dispose();
       term.dispose();
     }, {once:true});

@@ -11,8 +11,8 @@ import (
 // The source defaults are shared by direct go builds and both packagers.
 // Only the three explicit release fields are overridable at link time.
 var (
-	releaseVersion = "1.2.10"
-	releaseBuild   = "68"
+	releaseVersion = "1.2.13"
+	releaseBuild   = "71"
 	releaseCommit  string
 )
 
