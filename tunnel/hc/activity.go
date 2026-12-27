@@ -1,6 +1,7 @@
 package hc
 
 import (
+	"amber/internal/sysproxy"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -20,7 +21,7 @@ func (c *Client) NewTab(program, folder string) error {
 		params["cwd"] = folder
 	}
 	switch program {
-	case "codex-chat", "claude-chat", "kimi-chat":
+	case "codex", "codex-chat", "claude-chat", "kimi-chat":
 		agent := strings.TrimSuffix(program, "-chat")
 		argv := []string{agent}
 		if agent == "codex" {
@@ -28,11 +29,16 @@ func (c *Client) NewTab(program, folder string) error {
 		}
 		params["argv"] = argv
 		params["labels"] = map[string]string{"amber.chat": agent}
-	case "codex", "claude", "kimi", "agy":
+	case "claude", "kimi", "agy":
 		params["argv"] = []string{program}
 	case "shell":
 	default:
 		return errors.New("未知的程序")
+	}
+	if program != "shell" && c.probe != nil {
+		if env := sysproxy.Agent(c.ctx, c.probe); len(env) > 0 {
+			params["env"] = env
+		}
 	}
 	return c.request(3, "terminal.run", params)
 }

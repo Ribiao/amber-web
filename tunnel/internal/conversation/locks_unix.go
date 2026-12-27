@@ -18,17 +18,18 @@ func writer(root *os.Root, pid int) (string, string) {
 	if err != nil {
 		return "", ""
 	}
-	found := ""
+	held := make(map[string]bool)
 	for _, p := range paths {
 		if filepath.Dir(p) != dir || !strings.HasSuffix(p, ".lock") {
 			continue
 		}
 		id := strings.TrimSuffix(filepath.Base(p), ".lock")
-		if !uuid.MatchString(id) || found != "" && found != id {
+		if !uuid.MatchString(id) {
 			return "", ""
 		}
-		found = id
+		held[id] = true
 	}
+	found := primaryWriter(root, held)
 	if found == "" {
 		return "", ""
 	}

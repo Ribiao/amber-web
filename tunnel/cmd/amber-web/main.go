@@ -6,6 +6,7 @@ import (
 	"amber/internal/desktop"
 	"amber/internal/localcore"
 	"amber/internal/meshnet"
+	"amber/internal/sysproxy"
 	"amber/internal/update"
 	"context"
 	"encoding/json"
@@ -24,6 +25,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "-hc-proxy-environment" {
+		_ = json.NewEncoder(os.Stdout).Encode(sysproxy.Environment())
+		return
+	}
 	boot := update.TakeBootToken()
 	if err := run(os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		if recoverErr := update.RollbackBoot(boot); recoverErr != nil {

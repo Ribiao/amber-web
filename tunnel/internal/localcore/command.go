@@ -4,7 +4,9 @@ package localcore
 
 import (
 	"amber/internal/hostexec"
+	"amber/internal/sysproxy"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -50,4 +52,26 @@ func Start(ctx context.Context, bin, session string) error {
 		return errors.New("无法启动本机 HC，请用当前账号检查 hc server start 和配置的会话")
 	}
 	return nil
+}
+
+// A surviving HC core may have different overrides from the web process.
+// Query the same session using our own executable, without shell evaluation.
+func ProxyEnvironment(parent context.Context, bin, home, session string) (sysproxy.Inherited, error) {
+	var env sysproxy.Inherited
+	exe, err := os.Executable()
+	if err != nil {
+		return env, err
+	}
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
+	cmd := command(ctx, bin, home, "exec", "--", exe, "-hc-proxy-environment")
+	if session != "" {
+		cmd.Env = append(cmd.Env, "HC_SESSION="+session)
+	}
+	data, err := cmd.Output()
+	if err != nil {
+		return env, err
+	}
+	err = json.Unmarshal(data, &env)
+	return env, err
 }

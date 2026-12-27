@@ -132,7 +132,7 @@ function newTab(space='默认',split=null){
   program.onchange=()=>{
     mode.disabled=!!split||!['codex','claude','kimi'].includes(program.value);
     mode.parentElement.hidden=mode.disabled;
-    if(mode.disabled)mode.value='终端';
+    mode.value=mode.disabled?'终端':'对话';
   };
   program.onchange();
   if(split)workspace.disabled=true;

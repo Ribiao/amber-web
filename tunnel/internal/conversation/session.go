@@ -128,9 +128,9 @@ func (t Target) locate(root *os.Root) source {
 		}
 		var m struct {
 			Type    string
-			Payload struct{ ID, Cwd string }
+			Payload struct{ ID, Cwd, Source string }
 		}
-		if name == "" || !metadata(root, name, &m) || m.Type != "session_meta" || m.Payload.ID != id || !sameDir(m.Payload.Cwd, t.Cwd) {
+		if name == "" || !metadata(root, name, &m) || m.Type != "session_meta" || m.Payload.ID != id || m.Payload.Source != "cli" || !sameDir(m.Payload.Cwd, t.Cwd) {
 			return source{}
 		}
 		return source{id, name, true}
@@ -229,4 +229,45 @@ func readMessages(f io.ReaderAt, size int64, agent, id string) ([]Message, bool,
 		messages[i], messages[j] = messages[j], messages[i]
 	}
 	return messages, start > 0, nil
+}
+
+// Codex can keep non-interactive subagent locks, even before transcripts exist.
+// A /new creates another TUI marker before its first message. Never prefer
+// the only populated log, the newest file, or a directory match alone.
+func primaryWriter(root *os.Root, held map[string]bool) string {
+	if len(held) > 16 {
+		return ""
+	}
+	primary := ""
+	for id := range held {
+		if len(held) == 1 {
+			return id
+		}
+		info, err := root.Lstat(filepath.Join("tui-thread-reference-capabilities", id))
+		if errors.Is(err, fs.ErrNotExist) {
+			// Ignore another transcript only when explicitly identified as a subagent.
+			files, e := fs.Glob(root.FS(), "sessions/????/??/??/rollout-*-"+id+".jsonl")
+			if e != nil || len(files) > 1 {
+				return ""
+			}
+			if len(files) == 1 {
+				var m struct {
+					Type    string
+					Payload struct {
+						ID     string
+						Source struct{ Subagent any }
+					}
+				}
+				if !metadata(root, files[0], &m) || m.Type != "session_meta" || m.Payload.ID != id || m.Payload.Source.Subagent == nil {
+					return ""
+				}
+			}
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() || primary != "" {
+			return ""
+		}
+		primary = id
+	}
+	return primary
 }

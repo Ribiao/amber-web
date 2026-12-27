@@ -19,7 +19,7 @@ func writer(root *os.Root, pid int) (string, string) {
 	if err != nil || len(names) > 512 {
 		return "", ""
 	}
-	found := ""
+	held := make(map[string]bool)
 	for _, name := range names {
 		id, ok := strings.CutSuffix(name, ".lock")
 		if !ok || !uuid.MatchString(id) {
@@ -42,12 +42,9 @@ func writer(root *os.Root, pid int) (string, string) {
 		}
 		for _, p := range owners.IDs[:owners.Count] {
 			if p == uintptr(pid) {
-				if found != "" && found != id {
-					return "", ""
-				}
-				found = id
+				held[id] = true
 			}
 		}
 	}
-	return found, ""
+	return primaryWriter(root, held), ""
 }

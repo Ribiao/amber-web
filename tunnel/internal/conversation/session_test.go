@@ -135,12 +135,34 @@ func TestCodexUniqueLock(t *testing.T) {
 	}
 	hold(demoID)
 	log := filepath.Join(home, ".codex", "sessions", "2026", "02", "14", "rollout-test-"+demoID+".jsonl")
-	put(t, log, map[string]any{"type": "session_meta", "payload": map[string]string{"id": demoID, "cwd": home}})
+	put(t, log, map[string]any{"type": "session_meta", "payload": map[string]string{"id": demoID, "cwd": home, "source": "cli"}})
 	if !who.Read("", false).Available {
 		t.Fatal("missing current process lock")
 	}
 	hold("22222222-abcd-4321-a456-111111111111")
 	if who.Read("", false).Available {
 		t.Fatal("ambiguous locks after /new")
+	}
+	marker := func(id string) { put(t, filepath.Join(home, ".codex", "tui-thread-reference-capabilities", id), nil) }
+	marker(demoID)
+	if !who.Read("", false).Available {
+		t.Fatal("auxiliary lock hid the only interactive thread")
+	}
+	other := "22222222-abcd-4321-a456-111111111111"
+	child := strings.Replace(log, demoID, other, 1)
+	put(t, child, map[string]any{"type": "session_meta", "payload": map[string]any{"id": other, "source": map[string]any{"subagent": map[string]string{"other": "helper"}}}})
+	if !who.Read("", false).Available {
+		t.Fatal("background task hid interactive thread")
+	}
+	put(t, child, map[string]any{"type": "session_meta", "payload": map[string]string{"id": other, "source": "cli"}})
+	if who.Read("", false).Available {
+		t.Fatal("ignored another interactive writer")
+	}
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+	marker(other)
+	if who.Read("", false).Available {
+		t.Fatal("exposed previous thread after /new before first prompt")
 	}
 }

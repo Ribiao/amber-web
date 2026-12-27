@@ -191,8 +191,16 @@ async function check(browser,touch){
   await page.evaluate(()=>newTab('Amber'));
   const options=await page.locator('#fields select').nth(0).locator('option').allTextContents();
   assert.deepEqual(options,['shell','codex','claude','kimi','agy']);
-  await page.locator('#fields select').nth(0).selectOption('codex');
-  await page.locator('#fields select').nth(2).selectOption('对话');
+  const launcher=page.locator('#fields select').nth(0), mode=page.locator('#fields select').nth(2);
+  for(const agent of ['shell','agy','kimi','claude','codex']){
+    await launcher.selectOption(agent);
+    const chat=['kimi','claude','codex'].includes(agent);
+    assert.equal(await mode.isDisabled(),!chat);
+    assert.equal(await mode.inputValue(),chat?'对话':'终端');
+  }
+  await mode.selectOption('终端');
+  assert.equal(await mode.inputValue(),'终端');
+  await mode.selectOption('对话');
   await click('#confirm');
   await page.waitForFunction(()=>current==='t5#5'&&!get('chatPanel').hidden);
   assert.match(await page.locator('#chatInput').getAttribute('placeholder'),/Codex/);
