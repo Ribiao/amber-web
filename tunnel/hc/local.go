@@ -2,6 +2,7 @@ package hc
 
 import (
 	"amber/internal/localcore"
+	"amber/internal/sysproxy"
 	"bufio"
 	"context"
 	"errors"
@@ -20,6 +21,7 @@ func (c *Client) ConnectLocal(bin, session string) error {
 	if err != nil {
 		return err
 	}
+	c.probe = func() (sysproxy.Inherited, error) { return localcore.ProxyEnvironment(c.ctx, bin, home, session) }
 	cmd := localcore.Command(c.ctx, bin, home, session)
 	in, err := cmd.StdinPipe()
 	if err != nil {

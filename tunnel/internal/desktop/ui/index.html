@@ -10,7 +10,7 @@
   <link rel="icon" href="/amber.svg">
   <link rel="stylesheet" href="app.css"><link rel="stylesheet" href="keys.css"><link rel="stylesheet" href="files.css">
   <link rel="stylesheet" href="folders.css"><link rel="stylesheet" href="settings.css"><link rel="stylesheet" href="panes.css">
-  <link rel="stylesheet" href="review.css">
+  <link rel="stylesheet" href="review.css"><link rel="stylesheet" href="chat.css">
 </head>
 <body data-starting>
 <dialog id="drawer" aria-label="工作区导航"></dialog>
@@ -41,11 +41,26 @@
   <header>
     <button id="toggle" aria-controls="navigation" aria-haspopup="dialog" data-icon="menu" title="展开侧栏"></button>
     <nav id="tabs" aria-label="工作区标签"></nav>
+    <button id="chatToggle" hidden aria-controls="chatPanel" aria-pressed="false"></button>
     <button id="copyTerminal" data-icon="copy" title="复制终端文字" aria-haspopup="dialog"></button>
     <button id="paneSplit" data-icon="splitRight" aria-haspopup="dialog" aria-controls="tabMenu" title="拆分终端" hidden>分屏</button>
     <button id="paneRestore" data-icon="restorePane" title="还原分屏" hidden>还原分屏</button>
   </header>
   <section id="stage">
+    <section id="chatPanel" hidden aria-label="当前终端的对话">
+      <div id="chatScroll" tabindex="0" aria-label="最近的消息">
+        <div id="chatHistory"></div>
+      </div>
+      <div id="chatFoot">
+        <button id="chatLatest" hidden data-icon="down" title="回到最新消息">最新消息</button>
+        <div id="chatStatus"><span id="chatNote" role="status"></span><button id="chatReturn">回到终端</button></div>
+        <div id="chatCommands" role="group" aria-label="终端命令" hidden></div>
+        <form id="chatCompose" hidden>
+          <textarea id="chatInput" rows="1" aria-label="发送消息" aria-describedby="chatNote" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="16384"></textarea>
+          <button id="chatSubmit" type="submit" title="发送消息" aria-label="发送消息" disabled></button>
+        </form>
+      </div>
+    </section>
     <div id="home">
       <div class="homeHeading">
         <button id="spacePicker" aria-controls="navigation" aria-haspopup="dialog" data-icon="menu" title="切换工作区"></button>
@@ -430,6 +445,7 @@
 <script src="panes.js"></script><script src="pane-ui.js"></script>
 <script src="terminal-stream.js"></script><script src="terminal-batch.js"></script>
 <script src="terminal-copy.js"></script>
+<script src="chat.js"></script>
 <script src="app.js"></script>
 <script src="folders.js"></script><script src="keys.js"></script>
 <script src="key-editor.js"></script><script src="updates.js"></script><script src="settings.js"></script>

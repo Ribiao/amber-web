@@ -36,21 +36,26 @@ type server struct {
 }
 type action struct {
 	Op, Address, Program, Folder, Text string
+	Binding, Revision                  string
 	Created                            int64
 	Cols, Rows, Count                  int
 	Output                             string
 	DeferOutput                        bool
 }
+type foreground struct {
+	PID       int
+	Name, Cwd string
+	Argv      []string
+}
 type terminal struct {
+	Turn                             uint64
 	Address, Name, Title, Cwd, State string
+	PID                              int
 	Created                          int64 `json:"created_ms"`
 	Labels                           map[string]string
 	Status                           *struct{ App, State string }
-	Foreground                       *struct {
-		Name, Cwd string
-		Argv      []string
-	}
-	Argv []string
+	Foreground                       *foreground
+	Argv                             []string
 }
 type tab struct {
 	Address, Title, Group, Folder, Program, State string
@@ -174,12 +179,18 @@ func call(c *hc.Client, request error, id int, dest any) error {
 	var reply struct {
 		ID     int
 		Result json.RawMessage
-		Error  *struct{ Message string }
+		Error  *struct {
+			Message string
+			Data    struct{ Kind string }
+		}
 	}
 	if binary.LittleEndian.Uint32(p) != 0 || p[4] != 0 || json.Unmarshal(p[9:], &reply) != nil || reply.ID != id {
 		return errors.New("HC 响应不匹配")
 	}
 	if reply.Error != nil {
+		if id == 3 && (reply.Error.Data.Kind == "spawn_failed" || strings.Contains(reply.Error.Message, "program not found")) {
+			return errors.New("HC 无法启动程序，请检查是否安装并可由后台服务直接运行")
+		}
 		return errors.New("HC 请求失败，请检查终端、目录或程序")
 	}
 	return json.Unmarshal(reply.Result, dest)
@@ -215,6 +226,8 @@ func run(c *hc.Client, a action) (any, error) {
 			}
 		}
 		return out, nil
+	case "chat":
+		return lookupChat(c, a)
 	case "new":
 		var t terminal
 		if err := call(c, c.NewTab(a.Program, a.Folder), 3, &t); err != nil {
@@ -261,7 +274,13 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		// are Amber-only and must never become HC control messages.
 		a = action{Op: "list"}
 	}
-	result, err := s.request(r.Context(), a)
+	var result any
+	var err error
+	if a.Op == "chat" || a.Op == "chat-send" {
+		result, err = s.chat(r.Context(), a)
+	} else {
+		result, err = s.request(r.Context(), a)
+	}
 	if err != nil && req.Op == "list" {
 		// List failures mean HC is temporarily unavailable. Conflicts on
 		// mutations use 409 and are never blindly replayed.

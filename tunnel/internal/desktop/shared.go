@@ -29,7 +29,7 @@ func (p *control) release() {
 }
 
 func (s *server) request(parent context.Context, a action) (any, error) {
-	if a.Op != "list" && a.Op != "new" && a.Op != "kill" {
+	if a.Op != "list" && a.Op != "new" && a.Op != "kill" && a.Op != "chat" {
 		return nil, errors.New("不支持此操作")
 	}
 	ctx, cancel := context.WithTimeout(parent, 12*time.Second)
@@ -66,7 +66,7 @@ func (s *server) request(parent context.Context, a action) (any, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			if reused && a.Op == "list" {
+			if reused && (a.Op == "list" || a.Op == "chat") {
 				continue
 			}
 			return nil, err

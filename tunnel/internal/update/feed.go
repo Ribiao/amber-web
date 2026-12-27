@@ -3,6 +3,7 @@
 package update
 
 import (
+	"amber/internal/sysproxy"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -126,6 +127,7 @@ type feed struct {
 
 func github(version, platform, arch string) feed {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = sysproxy.Update
 	tr.ResponseHeaderTimeout = 30 * time.Second
 	tr.DisableCompression = true
 	tr.IdleConnTimeout = 30 * time.Second

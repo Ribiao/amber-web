@@ -90,7 +90,7 @@ func TestNewTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	literal, _ := json.Marshal(cwd)
-	if !bytes.Contains(buf.Bytes(), []byte(`"argv":["codex"]`)) || !bytes.Contains(buf.Bytes(), append([]byte(`"cwd":`), literal...)) {
+	if !bytes.Contains(buf.Bytes(), []byte(`"argv":["codex","--no-daemon"]`)) || !bytes.Contains(buf.Bytes(), append([]byte(`"cwd":`), literal...)) {
 		t.Fatal("expected literal argv and cwd")
 	}
 }

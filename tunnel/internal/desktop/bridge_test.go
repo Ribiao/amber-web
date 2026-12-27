@@ -134,30 +134,21 @@ func TestAgentClassification(t *testing.T) {
 		if got := row.tab().Agent; got != test.want {
 			t.Errorf("status.app %q: got %q, want %q", test.name, got, test.want)
 		}
-		row = terminal{Foreground: &struct {
-			Name, Cwd string
-			Argv      []string
-		}{Name: "/opt/" + test.name + ".exe"}}
+		row = terminal{Foreground: &foreground{Name: "/opt/" + test.name + ".exe"}}
 		if got := row.tab().Agent; got != test.want {
 			t.Errorf("executable %q: got %q, want %q", test.name, got, test.want)
 		}
 	}
 	priority := terminal{
-		Status: &struct{ App, State string }{App: "kimi-code"},
-		Foreground: &struct {
-			Name, Cwd string
-			Argv      []string
-		}{Name: "codex"},
+		Status:     &struct{ App, State string }{App: "kimi-code"},
+		Foreground: &foreground{Name: "codex"},
 	}
 	if got := priority.tab().Agent; got != "kimi" {
 		t.Errorf("known status.app was replaced by process: %q", got)
 	}
 	fallback := terminal{
-		Status: &struct{ App, State string }{App: "unknown"},
-		Foreground: &struct {
-			Name, Cwd string
-			Argv      []string
-		}{Name: "claude-code"},
+		Status:     &struct{ App, State string }{App: "unknown"},
+		Foreground: &foreground{Name: "claude-code"},
 	}
 	if got := fallback.tab().Agent; got != "claude" {
 		t.Errorf("known executable was not used as fallback: %q", got)

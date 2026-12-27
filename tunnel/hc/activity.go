@@ -1,14 +1,31 @@
 package hc
 
 import (
+	"amber/internal/sysproxy"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
+
+// On Windows the installer adds this directory to the user's future PATH.
+// An existing HC service can outlive that change or a per-shell Node manager.
+func executable(program string) string {
+	if runtime.GOOS == "windows" && program == "kimi" {
+		if home, err := os.UserHomeDir(); err == nil {
+			exe := filepath.Join(home, ".kimi-code", "bin", "kimi.exe")
+			if st, err := os.Stat(exe); err == nil && st.Mode().IsRegular() {
+				return exe
+			}
+		}
+	}
+	return program
+}
 
 // NewTab uses HC's argv and cwd fields. No shell interpolation or shell startup text.
 func (c *Client) NewTab(program, folder string) error {
@@ -20,11 +37,24 @@ func (c *Client) NewTab(program, folder string) error {
 		params["cwd"] = folder
 	}
 	switch program {
-	case "codex", "claude":
-		params["argv"] = []string{program}
+	case "codex", "codex-chat", "claude-chat", "kimi-chat":
+		agent := strings.TrimSuffix(program, "-chat")
+		argv := []string{executable(agent)}
+		if agent == "codex" {
+			argv = append(argv, "--no-daemon")
+		}
+		params["argv"] = argv
+		params["labels"] = map[string]string{"amber.chat": agent}
+	case "claude", "kimi", "agy":
+		params["argv"] = []string{executable(program)}
 	case "shell":
 	default:
 		return errors.New("未知的程序")
+	}
+	if program != "shell" && c.probe != nil {
+		if env := sysproxy.Agent(c.ctx, c.probe); len(env) > 0 {
+			params["env"] = env
+		}
 	}
 	return c.request(3, "terminal.run", params)
 }
@@ -227,4 +257,9 @@ func (c *Client) KillTerminal(address string) error {
 		return errors.New("请选择终端")
 	}
 	return c.request(5, "terminal.kill", map[string]any{"terminal": address})
+}
+
+// SendPrompt uses HC's draft and blocked-state checks. Never force input.
+func (c *Client) SendPrompt(address, text string) error {
+	return c.request(7, "terminal.send", map[string]any{"terminal": address, "text": text})
 }

@@ -2,6 +2,7 @@
 package hc
 
 import (
+	"amber/internal/sysproxy"
 	"bufio"
 	"context"
 	"encoding/binary"
@@ -25,6 +26,7 @@ type Client struct {
 	writeMu        sync.Mutex
 	feed           *alertFeed
 	automaticInput bool
+	probe          func() (sysproxy.Inherited, error)
 }
 
 func NewClient() *Client {
