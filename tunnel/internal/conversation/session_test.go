@@ -106,9 +106,11 @@ func TestClaudeBoundByPIDCwdAndGeneration(t *testing.T) {
 func TestKimiPresenceUnique(t *testing.T) {
 	home, who := fixture(t)
 	who.Agent = "kimi"
-	sum := sha256.Sum256([]byte(home))
+	// Kimi normalizes the directory before hashing, including Windows drive paths.
+	normalized := filepath.ToSlash(home)
+	sum := sha256.Sum256([]byte(normalized))
 	dir := filepath.Join(home, ".kimi-code", "sessions", fmt.Sprintf("wd_test_%x", sum[:6]), "session_"+demoID)
-	put(t, filepath.Join(dir, "state.json"), map[string]string{"id": "session_" + demoID, "cwd": home})
+	put(t, filepath.Join(dir, "state.json"), map[string]string{"id": "session_" + demoID, "cwd": normalized})
 	put(t, filepath.Join(dir, "agents", "main", "wire.jsonl"), map[string]string{"type": "metadata"})
 	if who.Read("", false).Available {
 		t.Fatal("guessed latest")

@@ -101,7 +101,7 @@ func (t Target) locate(root *os.Root) source {
 	case "kimi":
 		// Kimi scopes sessions to a workspace with a SHA-256 suffix. The name
 		// alone is not proof: also verify presence, state and the active PID.
-		sum := sha256.Sum256([]byte(t.Cwd))
+		sum := sha256.Sum256([]byte(filepath.ToSlash(t.Cwd)))
 		p := one(root, fmt.Sprintf("sessions/wd_*_%x/session_*/presence/%d-*.json", sum[:6], t.PID))
 		var m struct {
 			PID       int
