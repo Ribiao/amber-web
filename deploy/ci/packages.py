@@ -21,7 +21,7 @@ PACKAGES = {
 }
 SUMS = "SHA256SUMS"
 LICENSES = {"LICENSE-" + name for name in (
-    "amber", "ghostty", "ghostty-web", "go", "klauspost-compress", "qrcode", "toml",
+    "amber", "ghostty", "ghostty-web", "go", "klauspost-compress", "preview", "qrcode", "toml",
     "websocket.txt", "x-sys", "zstd",
 )}
 
@@ -77,6 +77,7 @@ def smoke(directory, target):
     notices = {
         prefix + license_dir + "LICENSE-amber": ROOT / "LICENSE",
         prefix + license_dir + "LICENSE-qrcode": ROOT / "tunnel/internal/desktop/ui/LICENSE-qrcode",
+        prefix + license_dir + "LICENSE-preview": ROOT / "tunnel/internal/desktop/ui/LICENSE-preview",
     }
     template = resources + "amber-web.example.toml"
     files = {binary, template} | {license_dir + s for s in LICENSES}

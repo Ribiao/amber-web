@@ -1,19 +1,75 @@
 'use strict';
-// Workspace metadata lives in this browser. Keep HC's own labels, process
-// directories independent of it. File navigation never rebinds a workspace.
 function workspaceCatalog(saved){
+  // The old browser layout remains available for an explicit import or
+  // rollback. Never infer a write from a redraw, a reload or a local save.
+  let shared=null,problem='',writing=false;
   const dirs=new Map(Object.entries(saved.folders||{}).filter(([,p])=>typeof p==='string'&&p));
   const store=()=>{saved.folders=Object.fromEntries(dirs)};
+  function receive(value,error=''){
+    if(error){if(!problem)warn(error);problem=error;return true}
+    if(!value)return false;
+    const changed=!!problem||!shared||shared.version!==value.version;
+    problem='';shared=value;
+    return changed;
+  }
+  async function edit(change,version=shared?.version){
+    if(problem)throw Error(problem);
+    if(!shared)return;
+    if(writing)throw Error('正在同步，请稍后再试');
+    writing=true;
+    try{
+      const value=await api({op:'workspaces',edit:{...change,version}});
+      revision++;
+      if(value.version>=shared.version)receive(value);
+    }finally{
+      writing=false;
+      queueRefresh(40);
+    }
+  }
+  function legacy(){
+    const names=new Set(saved.groups.filter(n=>n&&n!=='默认'));
+    const existing=new Set(rows.map(t=>t.Group));
+    const members={};
+    for(const t of rows){
+      const k=id(t),name=saved.prefs[k]?.group;
+      if(!name||shared.members[k]||name===(t.Group||'默认'))continue;
+      members[k]=name;
+      if(name!=='默认'&&!existing.has(name))names.add(name);
+    }
+    return {names:[...names].filter(n=>!shared.names.includes(n)),members};
+  }
+  function importable(){
+    if(!shared||saved.importedGroups||(!saved.groups.length&&!Object.keys(saved.prefs).length))return false;
+    const old=legacy();
+    return old.names.length>0||Object.keys(old.members).length>0;
+  }
+  function importGroups(){
+    const old=legacy(),version=shared.version;
+    modal('导入本机分组','导入',async()=>{
+      await edit({kind:'import',...old},version);
+      saved.importedGroups=true;persist();panes.reconcile(paneSpace);render();
+    });
+    fields.append(node('p','将新增 '+old.names.length+' 个工作区，补充 '+Object.keys(old.members).length+' 个终端的分组。已分组的终端保持不变。'),
+      node('p','所有连接此服务器的设备都能看到分组。目录和终端别名留在此浏览器。','fieldHint'));
+    if(old.names.length)fields.append(node('p',old.names.join('、'),'fieldHint'));
+    const skip=btn('保留服务器分组',()=>{saved.importedGroups=true;persist();dialog.close();render()});
+    skip.append('保留服务器分组，不再提示');fields.append(skip);
+  }
   return {
-    names:()=>[...new Set([...saved.groups,...dirs.keys()])],
-    local:name=>saved.groups.includes(name),
+    receive,edit,importable,importGroups,
+    clear(){shared=null;problem=''},
+    get shared(){return shared},
+    get problem(){return problem},
+    group:t=>(shared?shared.members[id(t)]:saved.prefs[id(t)]?.group)||t.Group||'默认',
+    names:()=>shared?shared.names:[...new Set([...saved.groups,...dirs.keys()])],
+    local:name=>(shared?.names||saved.groups).includes(name),
     directory:name=>dirs.get(name)||'',
     save(old,name,path){
-      if(!old)saved.groups.push(name);
+      if(!old){if(!shared)saved.groups.push(name)}
       else if(old!==name){
-        saved.groups=saved.groups.map(n=>n===old?name:n);
+        if(!shared)saved.groups=saved.groups.map(n=>n===old?name:n);
         if(saved.expanded)saved.expanded=saved.expanded.map(n=>n===old?name:n);
-        for(const p of Object.values(saved.prefs))if(p.group===old)p.group=name;
+        if(!shared)for(const p of Object.values(saved.prefs))if(p.group===old)p.group=name;
         if(saved.space===old)saved.space=name;
         dirs.delete(old);
       }
@@ -21,9 +77,9 @@ function workspaceCatalog(saved){
       store();
     },
     remove(name){
-      saved.groups=saved.groups.filter(n=>n!==name);
+      if(!shared)saved.groups=saved.groups.filter(n=>n!==name);
       if(saved.expanded)saved.expanded=saved.expanded.filter(n=>n!==name);
-      for(const p of Object.values(saved.prefs))if(p.group===name)p.group='默认';
+      if(!shared)for(const p of Object.values(saved.prefs))if(p.group===name)p.group='默认';
       if(saved.space===name)saved.space='默认';
       dirs.delete(name);store();
     }
@@ -51,13 +107,20 @@ function newTab(space='默认',split=null){
   if(!loaded)return;
   modal(!split?'新建终端':split.side==='right'?'向右新建终端':'向下新建终端','启动',async()=>{
     const chosen=workspace.value;
+    if(!groups().includes(chosen))throw Error('工作区已变更，请重新选择');
     let path=folder.value.trim();
     if(path&&(path===spaces.directory(chosen)||path.startsWith('~')))path=(await directoryClient.check(path)).path;
     if(split&&(paneSpace(split.key)!==chosen||!layout.open.includes(split.key)||
        panes.members(split.key).length>=terminalPanes.max))throw Error('原分屏已改变，请重新选择窗格');
     const t=await api({op:'new',program:program.value,folder:path});
-    revision++;layout.prefs[id(t)]={group:chosen};
+    revision++;
+    // A successful HC launch must never be repeated on a metadata conflict.
+    if(!spaces.shared)layout.prefs[id(t)]={group:chosen};
     if(!find(id(t)))rows.push(t);
+    if(spaces.shared&&chosen!==group(t)){
+      try{await spaces.edit({kind:'move',key:id(t),name:chosen})}
+      catch{warn('终端已启动，分组未确认，请刷新后检查')}
+    }
     if(!split||!joinPane(id(t),split.key,split.side))openTab(t);
     queueRefresh();
   });
@@ -68,7 +131,7 @@ function newTab(space='默认',split=null){
   workspace.onchange=()=>{folder.value=startDirectory(workspace.value);folder.removeAttribute('title')};
 }
 function editGroup(old,moveKey){
-  const fixed=old&&!spaces.local(old);
+  const fixed=old&&!spaces.local(old),version=spaces.shared?.version;
   modal(old?'工作区设置':'新建工作区',moveKey?'创建并移入':old?'保存':'创建',async()=>{
     const requested=folder.value.trim();
     const path=requested?(await directoryClient.check(requested)).path:'';
@@ -76,6 +139,9 @@ function editGroup(old,moveKey){
     if(!name||name.length>60)throw Error('请输入 1 至 60 个字符的工作区名称');
     if(name!==old&&groups().includes(name))throw Error('工作区名称已存在，请换个名字');
     if(moveKey&&!find(moveKey))throw Error('原终端已经结束');
+    if(!old)await spaces.edit({kind:'create',name,key:moveKey},version);
+    else if(name!==old)await spaces.edit({kind:'rename',old,name},version);
+    else if(spaces.shared&&version!==spaces.shared.version)throw Error('工作区已更新，请重新打开设置');
     spaces.save(old,name,path);
     if(moveKey)assignWorkspace(moveKey,name);
     else if(!old)layout.space=name;
@@ -92,17 +158,19 @@ function editGroup(old,moveKey){
     if(!old&&(!input.value.trim()||input.value===suggested))input.value=suggested=leaf(path);
   });
   fields.append(node('p','用于启动新终端、浏览文件和保存截图。已有终端的目录保持不变。','fieldHint'));
+  if(spaces.shared)fields.append(node('p','工作区名称和分组由服务器共享，起始目录仅在此浏览器保存。','fieldHint'));
   if(old&&!fixed){
-    const remove=btn('移除工作区',()=>removeWorkspace(old));
+    const remove=btn('移除工作区',()=>removeWorkspace(old,version));
     remove.id='removeWorkspace';remove.append('移除工作区…');fields.append(remove);
   }
   if(!touchMode&&!fixed)input.focus();
 }
-function removeWorkspace(name){
-  modal('移除「'+name+'」？','移除工作区',()=>{
+function removeWorkspace(name,version){
+  modal('移除「'+name+'」？','移除工作区',async()=>{
+    await spaces.edit({kind:'remove',old:name},version);
     spaces.remove(name);persist();render();revealCurrentTab();
   },true);
-  fields.append(node('p','终端会移回默认工作区并继续运行。电脑上的文件夹和文件都会保留。'));
+  fields.append(node('p',(spaces.shared?'所有设备将同步移除此分组。':'')+'终端会移回默认工作区并继续运行。电脑上的文件夹和文件都会保留。'));
   get('cancel').focus();
 }
 
@@ -115,7 +183,10 @@ function fileContext(who=current){
   const start=record=>record.StartFolder||record.Folder||'';
   if(!path&&t)path=start(t);
   if(!path&&!t){
-    const dirs=new Set(rows.filter(row=>group(row)===name).map(start).filter(Boolean));
+    // The old browser layout remains available for an explicit import or
+  // rollback. Never infer a write from a redraw, a reload or a local save.
+  let shared=null,problem='',writing=false;
+  const dirs=new Set(rows.filter(row=>group(row)===name).map(start).filter(Boolean));
     if(dirs.size===1)path=[...dirs][0];
   }
   return {name,path};

@@ -70,6 +70,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		connect = s.origin(host) + "/ghostty-vt.wasm"
 	}
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src "+connect+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
+	// Opaque frames receive only the explicitly opened file over a private port.
+	switch r.URL.Path {
+	case "/preview-eda.html", "/preview-model.html", "/preview-html.html":
+		h.Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
+	}
 	if r.URL.Path == "/vt-worker.js" {
 		// The parser only imports the bundled engine. It needs no network
 		// data, nested workers, or access to the workspace API.
@@ -246,6 +251,7 @@ func localConfig(bin, session string, port int) (*server, string, error) {
 type Listener struct {
 	Auth                        *access.Manager
 	Panes                       *PaneGroups
+	Workspaces                  *Workspaces
 	HC, Session, Peer, Releases string
 	Port                        int
 	Updates                     *update.Manager
@@ -270,6 +276,7 @@ func (o Listener) External(ctx context.Context, port int) (func() error, error) 
 	s.host = strings.TrimPrefix(o.Auth.Origin, "https://")
 	s.updates = o.Updates
 	s.panes = o.Panes
+	s.workspaces = o.Workspaces
 	if o.Releases != "" {
 		s.apps = o.Releases
 	}
@@ -324,6 +331,7 @@ func (o Listener) bind(ctx context.Context, network *meshnet.Network) (func() er
 	s.auth = o.Auth
 	s.updates = o.Updates
 	s.panes = o.Panes
+	s.workspaces = o.Workspaces
 	start, err := serveOn(ctx, s, lock, listener)
 	if err == nil && s.updates != nil {
 		s.updates.Ready()

@@ -102,13 +102,13 @@
 .prefLabel{gap:11px;color:var(--ink);font-weight:500}
 .prefLabel>svg{width:18px;height:18px;color:var(--muted)}
 .prefLabel>span>small{margin-top:2px}
-#wheelValue{
+.prefLine .speedValue{
   color:var(--amber);font-variant-numeric:tabular-nums;font-weight:600
 }
 .wheelControl{display:flex;align-items:center;gap:9px;margin:5px -6px}
 #preferences .wheelControl button{border:1px solid var(--line);background:var(--side)}
 #preferences .wheelControl button:hover:not(:disabled){background:var(--active)}
-#preferences #wheelSpeed{
+#preferences .wheelControl input[type=range]{
   flex:1;min-width:0;height:38px;margin:0;padding:0;cursor:pointer;
   accent-color:var(--amber);border-radius:7px;touch-action:pan-y
 }
@@ -208,10 +208,11 @@
 #pinActions{gap:4px;margin-top:12px;color:var(--muted);font-size:13px}
 #pinActions .clip{flex:1;color:var(--amber)}
 #preferences #pinActions button{gap:2px}
-#preferences :is(.customFields,.replyField) :is(input,select,textarea){
+#preferences :is(.customFields,.replyField) :is(input,select,textarea),#preferences #machineName{
   width:100%;font-size:14px;background:var(--page);border:1px solid var(--stroke);border-radius:9px;
   line-height:1.45;color:var(--ink);padding:8px 10px;min-height:38px
 }
+#preferences #machineName{display:block;margin-top:9px}
 #preferences .replyField textarea{flex:1;resize:vertical;field-sizing:content;max-height:178px}
 .replyField{margin-top:10px;gap:7px;color:var(--muted)}
 #preferences textarea:focus-visible{outline:2px solid var(--amber)}
@@ -304,7 +305,7 @@
   #preferences.searching .prefHeading{display:none}
   #preferences.searching #prefSearchBox{display:flex;grid-area:heading;height:41px;margin:0 5px 0 12px}
   #preferences.searching #clearPrefSearch{display:flex!important}
-  #preferences #prefSearch,#preferences :is(.customFields,.replyField) :is(input,select,textarea){font-size:16px}
+  #preferences #prefSearch,#preferences :is(.customFields,.replyField) :is(input,select,textarea),#preferences #machineName{font-size:16px}
   .prefTop{padding:0 9px 0 1px;border:0}
   #preferences.searching #cancelPrefs{display:none}
   #preferences.searching #prefSearchBox{grid-column:1/-1;margin-right:12px}
@@ -337,7 +338,7 @@
   #preferences #zoom button,#preferences .keyGrid button,#preferences #keyPreview button{min-height:42px;min-width:42px}
   #preferences .keyGrid button,#preferences #keyPreview button{padding-inline:10px;font-size:14px}
   #sample{height:57px;padding:0 11px}
-  #preferences :is(.customFields,.replyField) :is(input,select,textarea){min-height:44px}
+  #preferences :is(.customFields,.replyField) :is(input,select,textarea),#preferences #machineName{min-height:44px}
   #preferences .addPref{padding-inline:5px}
   #preferences .segments button{min-height:38px;min-width:0}
   #preferences .segments{flex:1;max-width:332px}
@@ -416,7 +417,7 @@
 }
 
 #authDialog{width:min(504px,96vw);max-height:min(90dvh,var(--view-height));padding:0;overflow:auto;overflow-wrap:anywhere;border-radius:20px}
-#authDialog header{height:auto;display:flex;justify-content:space-between;gap:14px;padding:18px 22px;border-bottom:1px solid var(--line);background:var(--panel)}
+#authDialog header{height:auto;display:flex;justify-content:space-between;gap:14px;padding:18px 22px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:2}
 #authTitle{font-size:19px;margin:0 0 3px;color:var(--ink)}
 #authDialog small{display:block;color:var(--muted);font-size:13px;line-height:1.55}
 #authBody{padding:18px 22px 22px}
@@ -443,3 +444,9 @@
 #authHint,#authNote{font-size:14px;line-height:1.7}
 #authHint{margin:10px auto 22px;max-width:340px}
 #authNote:not(:empty){margin-top:12px;color:var(--amber)}
+@media(max-width:760px),(pointer:coarse){
+  #authDialog button,#authOpen{min-height:42px}
+  #authList .prefRow button{min-height:40px}
+  #authDialog header{padding:14px 16px}
+  #authBody{padding:14px 16px 18px}
+}

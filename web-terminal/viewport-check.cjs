@@ -97,6 +97,29 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
     const stage = page.locator('#stage');
     const frame = page.locator('#stage iframe');
     await frame.waitFor();
+    assert.equal((await page.locator('main>header').boundingBox()).height,42);
+    for(const selector of ['#toggle','#copyTerminal','.tab.active .tabTarget']){
+      const box=await page.locator(selector).boundingBox();
+      assert.ok(box.width>=36&&box.height>=36,selector+' actual touch target '+JSON.stringify(box));
+    }
+    await page.setViewportSize({width:320,height:568});
+    const copyBox=await page.locator('#copyTerminal').boundingBox();
+    assert.ok(copyBox.x>=0&&copyBox.x+copyBox.width<=320,'copy remains on screen at 320px');
+    const tabScroll=await page.locator('#tabs').evaluate(el=>{
+      const original=[...el.children];
+      for(let i=0;i<6;i++){
+        const clone=original[0].cloneNode(true);clone.classList.remove('active');el.append(clone);
+      }
+      const clones=[...el.children].slice(original.length);
+      const overflow=el.scrollWidth>el.clientWidth;
+      el.scrollLeft=el.scrollWidth;
+      const scrollLeft=el.scrollLeft;
+      for(const clone of clones)clone.remove();
+      el.scrollLeft=0;
+      return {overflow,scrollLeft};
+    });
+    assert.ok(tabScroll.overflow&&tabScroll.scrollLeft>0,'320px tabs scroll horizontally');
+    await page.setViewportSize({width:361,height:713});
     async function check(height) {
       await page.waitForFunction(h => document.body.clientHeight === h, height);
       const box = await stage.boundingBox();
@@ -105,7 +128,7 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
       assert.ok(await page.locator('#keyStrip').isHidden());
       assert.ok(await page.locator('#keysToggle').isHidden());
       assert.ok(box.height >= height - 44);
-      assert.equal(await page.locator('.tab code').innerText(), 't1');
+      assert.match(await page.locator('.tabTarget').getAttribute('aria-label'), /t1/);
     }
     await check(713);
     async function testDrawer(p,mode) {
@@ -132,6 +155,12 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
       await click('#toggle');
       await p.waitForSelector('#drawer[open]');
       await p.waitForTimeout(230);
+      if(touch){
+        for(const selector of ['#newSpace','.row.active .edit','.section .expand']){
+          const box=await p.locator('#drawer '+selector).boundingBox();
+          assert.ok(box.width>=36&&box.height>=36,'drawer '+selector+' actual touch target '+JSON.stringify(box));
+        }
+      }
       assert.ok(await p.locator('#sidebarResize').isHidden());
       assert.deepEqual(await screen.boundingBox(),before);
       assert.equal(await grid(),dims);
@@ -234,24 +263,44 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
     await check(713);
     await terminal.locator('#grip').tap();
     await terminal.locator('#direct').waitFor();
-    const gear=terminal.getByRole('button',{name:'快捷操作'});
+    const layer=terminal.locator('#layer');
     await page.waitForTimeout(250);
-    const bounds=await gear.boundingBox();
+    const shift=terminal.locator('#main #shift');
+    const left=terminal.locator('#main [data-key=left]');
+    const bounds=await layer.boundingBox();
+    await shot(page,'dock');
+    await shift.tap();
+    assert.equal(await shift.getAttribute('aria-pressed'),'true');
+    assert.deepEqual(await layer.boundingBox(),bounds);
+    await shot(page,'dock-shift');
+    await left.tap();
+    assert.equal(await shift.getAttribute('aria-pressed'),'false');
+    assert.ok(await terminal.locator('#edit').isHidden());
+    await left.tap();
+    await page.waitForTimeout(100);
+    assert.deepEqual(inputs.splice(0).map(b=>b.toString()),['\x1b[1;2D','\x1b[D']);
     const x=bounds.x+bounds.width/2, y=bounds.y+bounds.height/2;
     await page.mouse.move(x,y);
     await page.mouse.down();
     await page.waitForTimeout(390);
     await page.mouse.move(x,y-50);
     await page.mouse.up();
-    assert.ok((await gear.boundingBox()).y < bounds.y-35);
+    assert.ok((await layer.boundingBox()).y < bounds.y-35);
     assert.ok(await page.locator('#sheet').isHidden());
-    await gear.tap();
+    await layer.tap();
+    await terminal.getByRole('button',{name:'常用快捷操作'}).tap();
     await page.waitForSelector('#sheet[open]');
+    await page.waitForTimeout(120);
+    assert.deepEqual(inputs,[]);
     assert.equal(await terminal.locator('#grip').getAttribute('aria-expanded'),'false');
     assert.ok(await page.locator('#keyBody [data-code=history]').isVisible());
-    await page.getByText('编辑常用按键',{exact:true}).tap();
-    await page.waitForSelector('#preferences[open] #keyPanel');
+    assert.equal(await page.locator('#sheet #manageKeys').count(),0);
+    await page.tap('#closeKeys');
     assert.ok(await page.locator('#sheet').isHidden());
+    await page.tap('#toggle');
+    await page.tap('#preferencesBtn');
+    await page.tap('#keyPrefs');
+    await page.waitForSelector('#preferences[open] #keyPanel');
     await page.tap('#cancelPrefs');
     await terminal.locator('#grip').tap();
     await terminal.locator('#direct').tap();
@@ -480,7 +529,7 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
     assert.ok((await grip.boundingBox()).y<old.y-50);
     assert.equal(await grip.getAttribute('aria-expanded'),'false');
     await grip.click();
-    await frameEl.locator('#keySettings').waitFor();
+    await frameEl.locator('#main #shift').waitFor();
     assert.ok(await frameEl.locator('#mouse').isHidden());
     assert.ok(await frameEl.locator('#direct').isHidden());
     assert.ok(await frameEl.locator('[data-code=clip]').isVisible());
@@ -489,7 +538,8 @@ const load = file => fs.readFileSync(path.join(ui, file), 'utf8');
     await desktop.keyboard.press('c');
     await desktop.waitForTimeout(100);
     assert.deepEqual(inputs.splice(0).map(b=>b.toString()),['\x03']);
-    await frameEl.locator('#keySettings').click();
+    await frameEl.locator('#layer').click();
+    await frameEl.locator('#keyActions').click();
     await desktop.waitForSelector('#sheet[open]');
     assert.equal(await grip.getAttribute('aria-expanded'),'false');
     await desktop.click('#closeKeys');

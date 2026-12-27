@@ -29,7 +29,7 @@
   }
   function instructions(){
     get('help').textContent=matchMedia('(max-width:700px)').matches?
-      '已绑定这台手机？在 Amber 菜单中选择「扫码与设备 → 打开工作区」。':'使用已绑定的 Amber 手机扫码。';
+      '在 Amber Android 主页打开「扫码与设备 → 扫一扫」。':'用已绑定的 Amber Android 扫码，手机或电脑均可操作。';
   }
   async function start(){
     stop?.();controller?.abort();

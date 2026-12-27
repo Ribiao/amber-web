@@ -129,6 +129,17 @@ async function check(browser,mode,width,height,touch){
   await shot('light');
   await click('#inputPrefs');await fits();
   const speed=()=>page.evaluate(()=>active.frame.contentWindow.amberTerminal.wheelSpeed());
+  const touchScroll=()=>page.evaluate(()=>active.frame.contentWindow.amberTerminal.touchScroll());
+  const defaults={tuiSpeed:1,historySpeed:1,tuiImmediate:false};
+  const tuned={tuiSpeed:1.5,historySpeed:.75,tuiImmediate:true};
+  assert.deepEqual(await touchScroll(),defaults);
+  assert.equal(await page.isVisible('#touchScrollCard'),touch);
+  if(touch){
+    await click('#tuiFaster');await click('#immediateRow');await click('#historySlower');
+    assert.equal(await page.textContent('#tuiValue'),'1.25×');
+    assert.equal(await page.textContent('#historyValue'),'0.75×');
+    assert.deepEqual(await touchScroll(),defaults);
+  }
   assert.equal(await speed(),1);
   assert.equal(await page.inputValue('#wheelSpeed'),'1');
   await click('#wheelSlower');assert.equal(await page.textContent('#wheelValue'),'0.75×');
@@ -150,12 +161,22 @@ async function check(browser,mode,width,height,touch){
   await click('#alertsPrefs');await click('#appearancePrefs');
   assert.equal(await page.textContent('#font'),touch?'11':'15');
   await click('#cancelPrefs');
+  assert.deepEqual(await touchScroll(),defaults);
   assert.deepEqual(await page.evaluate(()=>[fontSize(),read('tools',null),read('replies',null)]),[touch?10:14,null,null]);
   await checkWheel(4);
   assert.deepEqual(inputs,[]);
   // Changing speed alone must leave the session layout and replies intact.
   const layout=()=>page.evaluate(()=>localStorage.getItem('amber.layout'));
   const beforeSpeed=await layout();
+  if(touch){
+    await open();
+    if(await page.isVisible('#findPref'))await click('#findPref');
+    await page.fill('#prefSearch','Kimi 速度');await click('#prefResults button');
+    await click('#tuiFaster');await click('#immediateRow');await click('#applyPrefs');
+    assert.deepEqual(await touchScroll(),{...defaults,tuiSpeed:1.25,tuiImmediate:true});
+    assert.equal(await speed(),1);
+    assert.equal(await layout(),beforeSpeed);
+  }
   await open();
   if(await page.isVisible('#findPref'))await click('#findPref');
   await page.fill('#prefSearch','滚轮');await click('#prefResults button');
@@ -164,6 +185,7 @@ async function check(browser,mode,width,height,touch){
   assert.equal(await layout(),beforeSpeed);
   assert.equal(await page.evaluate(()=>read('replies',null)),null);
   await open();await click('#inputPrefs');await click('#defaultSize');await click('#applyPrefs');
+  assert.deepEqual(await touchScroll(),defaults);
   await checkWheel(4);
   assert.equal(await layout(),beforeSpeed);
   assert.equal(await page.evaluate(()=>read('replies',null)),null);
@@ -217,6 +239,13 @@ async function check(browser,mode,width,height,touch){
   await page.press('#wheelSpeed','End');assert.ok(await page.isDisabled('#wheelFaster'));
   await page.press('#wheelSpeed','Home');assert.ok(await page.isDisabled('#wheelSlower'));
   await click('#defaultSize');assert.equal(await page.inputValue('#wheelSpeed'),'1');
+  if(touch){
+    await page.press('#tuiSpeed','End');assert.ok(await page.isDisabled('#tuiFaster'));
+    await page.press('#historySpeed','Home');assert.ok(await page.isDisabled('#historySlower'));
+    await click('#defaultSize');
+    await click('#tuiFaster');await click('#tuiFaster');await click('#immediateRow');await click('#historySlower');
+    await shot('touch-scroll');
+  }
   await click('#wheelFaster');await page.press('#wheelSpeed','ArrowRight');
   assert.equal(await page.textContent('#wheelValue'),'1.5×');
   assert.equal(await speed(),1);
@@ -264,6 +293,7 @@ async function check(browser,mode,width,height,touch){
   assert.equal(data[0],touch?11:15);
   assert.equal(data[1].attach,false);assert.equal(data[1].custom[0].code,'KeyC');
   assert.equal(data[1].wheelSpeed,1.5);assert.equal(await speed(),1.5);
+  assert.deepEqual(await touchScroll(),touch?tuned:defaults);
   await checkWheel(6);
   assert.deepEqual(data[1].custom[0].mods,[true,false,false]);
   assert.equal(data[2].at(-1),'先运行测试');assert.equal(data[3],'sky');
@@ -271,6 +301,7 @@ async function check(browser,mode,width,height,touch){
   assert.deepEqual(inputs,[]);
   await page.reload();await page.waitForFunction(()=>active?.active());
   await checkWheel(6);
+  assert.deepEqual(await touchScroll(),touch?tuned:defaults);
   assert.equal(await page.getAttribute('html','data-mode'),'light');
   await open();await click('#inputPrefs');
   assert.equal(await speed(),1.5);assert.equal(await page.inputValue('#wheelSpeed'),'1.5');

@@ -1,10 +1,10 @@
 'use strict';
 // Keep the live terminal running under a read-only snapshot. Only explicit
 // confirmation writes to the clipboard. No terminal input or HTML is used.
-function openTerminalCopy(text,hit,grid){
+function openTerminalCopy(text,grid){
   if(pageActivity.hidden||document.querySelector('dialog[open]'))return;
   if(!grid)return warn('请重新加载网页以使用复制功能');
-  const {canvas,cols,rows,glyphs,row,col}=grid;
+  const {canvas,cols,rows,glyphs}=grid;
   text=text.trimEnd();
   while(glyphs.length&&glyphs.at(-1).from>=text.length)glyphs.pop();
   if(!text||!glyphs.length)return warn('当前屏幕没有可复制的文字');
@@ -49,7 +49,6 @@ function openTerminalCopy(text,hit,grid){
     status.textContent=a===0&&b===last?'已选整屏':start.y===end.y?'已选 '+(b-a+1)+' 字':'已选 '+(end.y-start.y+1)+' 行';
   }
   function line(index){
-    if(index<0)return select(0,last);
     let i=index,j=index;
     while(i>0&&glyphs[i-1].to===glyphs[i].from)i--;
     while(j<last&&glyphs[j+1].from===glyphs[j].to)j++;
@@ -123,19 +122,7 @@ function openTerminalCopy(text,hit,grid){
   bar.append(cancel,status,all,copy);
   sheet.append(box,bar);
   sheet.onclose=()=>{snapshot.width=0;sheet.remove();focus()};
-  const index=hit==null?-1:glyphs.findIndex(g=>g.from===hit);
-  const anchor=row==null?-1:index<0?nearest(col+.5,row+.5):index;
-  line(anchor);
+  select(0,last);
   document.body.append(sheet);
   sheet.showModal();
-  if(row==null)return;
-  let moved=false;
-  return t=>{
-    if(!sheet.open)return;
-    if(!t){lens.hidden=true;return}
-    const x=t.clientX-rect.left,y=t.clientY-rect.top;
-    if(!moved&&Math.hypot(x-(col+.5)*rect.width/cols,y-(row+.5)*rect.height/rows)<12)return;
-    moved=true;
-    adjust(anchor,frame.left+t.clientX,frame.top+t.clientY);
-  };
 }

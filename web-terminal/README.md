@@ -10,6 +10,13 @@
 - 解析线程只导入同源引擎脚本。服务端在 Worker 的响应中禁止网络连接和嵌套 Worker。解析内容仅在内存中处理，故障提示不包含原文。退出工作区页面或淘汰视图时终止 Worker。暂存的后台标签仍会保留内存中的画面。
 - 前台初始化限时 12 秒，每项解析请求限时 5 秒。页面隐藏时暂停计时。错误或超时后销毁故障视图，用户可重试。不会重放输入或终止 HC 进程。Worker 是响应性隔离机制，同源页面之间仍共享信任边界。
 
+## 触屏滚动和启动绘制
+
+- 普通终端的滚动距离按历史长度增量加本次回收行数计算。读取 Worker 返回值时使用手势的最新位置。阅读期间在内存中暂存最多三份旧历史，按单元格缓冲区合计上限 6 MiB 淘汰，回到底部即释放。历史容量有限，早于保留范围的行无法恢复。
+- 触摸开始时读取本站点已保存的偏好。普通终端拖动和惯性共用 historySpeed，全屏触摸使用 tuiSpeed 和 tuiImmediate，鼠标与触控板使用 wheelSpeed。三种倍率独立，范围 0.25× 至 4×，默认 1×。
+- 全屏程序开启 SGR 鼠标跟踪时，竖向拖动或换向达到 8 个 CSS 像素就发送一个滚轮刻度。默认每两行高度对应一个刻度，同向发送间隔至少 30 毫秒，距离和间隔均除以全屏倍率。「优先响应」将起步和换向门槛降低到 6 个 CSS 像素并取消间隔。每次触摸移动最多发送一次，保留不足一刻度的余量，松手不补发。远端程序决定每刻度滚动距离，网络往返和重绘耗时仍影响画面响应。
+- `ui/appearance.js` 在样式加载前应用保存的主题和强调色。恢复标签必须在新工作区列表中核对终端身份。首次绘制前隐藏尚未初始化的布局，加载失败时显示工作区和错误提示。
+
 ## 设置、工作区与文件模块
 
 | 要调整的行为 | 实现位置 |
@@ -46,7 +53,7 @@ HC 回放可能不保留链接目标和软换行标记。独占一行且填满�
 
 常规构建直接使用 `ui/ghostty-web.js` 和 `ui/ghostty-vt.wasm`。首次打开终端时，工作区并行加载渲染页面和带资源版本的 WASM，优先使用流式编译。各标签共享编译后的模块，单独创建实例、内存、历史区和键盘编码器。请求失败会清空加载状态，点击重试即可重新加载。升级前已打开的旧页面仍可通过渲染页加载同源模块。
 
-更新终端引擎时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁和 `links.zig`，用 `ReleaseSafe` 编译并去除调试信息，核对 JS 包装器、导入、导出和重绘测试后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
+更新终端引擎时，用 Zig 0.15.2 在仓库根目录运行 `web-terminal/ghostty/build.sh`。可传入包含 `ghostty-web.tar.gz` 和 `ghostty.tar.gz` 的目录，Zig 依赖另由其缓存或网络提供。脚本校验 ghostty-web v0.4.0 和对应 Ghostty 源码，应用上游补丁、`history.patch` 和 `links.zig`，用 `ReleaseSafe` 编译并去除调试信息，核对 JS 包装器、导入、导出和重绘测试后只替换独立的 WASM 文件。HC 消息和 OSC 8 编码保持原样。
 
 WASM 分配器可复用旧内存。`ReleaseSafe` 启用 Ghostty 在创建和扩容时清空屏幕页的逻辑。`ghostty/page-reuse.cjs` 反复滚入带链接和组合字符的内容，再检查整屏普通文字，独立进程超时会阻止构建和测试继续。更新 JS 包装器时核对 `KeyEncoder.encode` 的内存生命周期。当前版本保留 UTF-8 缓冲区直到按键编码完成，释放后不得再读取。运行 `node --test web-terminal/*.test.mjs` 覆盖软键盘与硬件快捷键。
 
@@ -55,6 +62,8 @@ WASM 分配器可复用旧内存。`ReleaseSafe` 启用 Ghostty 在创建和扩�
 ## 终端输出传输
 
 每个标签可以包含 1 至 4 个终端。窗口变窄、最大化和切换窗格时，按 HC 地址和创建时间复用已接入的 iframe。每个终端独立解码、确认输出、重连。前台优先处理回显，其他可见终端将小批输出合并约 160 毫秒，首屏、交互或积压达到 32 KiB 时提前处理。隐藏窗格暂停解码和绘制，沿用有界缓存与到期回收。
+
+手机首次接入和恢复有积压的终端时，仍按顺序解析所有收到的输出。队列和在途解析任务都完成后绘制当前画面。连续输出时最多合并 120 毫秒，手势或键盘输入会结束合并。沿用原有的阅读锚点，不强制跳到底部。`node web-terminal/recovery-check.cjs` 会核对 36,000 行积压的末行、绘制次数和确认字节数。
 
 Amber 的 `POST /api` 列表请求可以带 `includePanes: true`，返回 `{tabs, groups}`。旧版列表仍返回数组。分屏操作只提交本次变更涉及的终端身份与分组顺序，服务端 `internal/desktop/panes.go` 根据 HC 当前列表校验后写入用户配置目录下的 `Amber Web/panes-<端口>-<会话摘要>.json`。文件不含终端内容、工作目录、输入或焦点。终端列表、输入和渲染继续使用现有 HC 接口。
 
@@ -97,9 +106,11 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - 用 `node web-terminal/batch-bench.cjs --keys "旧版.app" "dist/web/Amber Web.app"` 测单键回显。每版统计按键到画布绘出对应 PTY 字形、收到回包以及绘制阶段的分位数。可配合 `--plain` 或 `--mobile`。`--keys` 与 `--echo` 互斥。`AMBER_KEY_PACE` 设置按键基本间隔，默认 30 毫秒，每次另加 0 至 12 毫秒。`AMBER_KEY_HOLD` 指定按住时长，默认 0，不能超过基本间隔。见[测试结果](../design/web/README.md#080-按键回显)。
 
 - `node web-terminal/settings-check.cjs` 在桌面、手机、小屏和横屏下验证分类、搜索、拖动排序、快捷回复、保存与取消、通知和模拟软键盘高度。测试使用真实 Ghostty 历史区核对滚轮倍率和刷新后的行数，同时检查「关于」的版本复制、重试与许可加载。
+- `node web-terminal/login-check.cjs` 用合成票据验证登录资源边界、系统明暗、Android 扫码与同机路径、320px 核对码、横屏二维码和键盘焦点，不读取保存的工作区偏好。
+- `node web-terminal/search-check.cjs` 在桌面 1100px 和手机 361px 验证首页关注计数、320px 布局、实时匹配数量，以及工作区与设置搜索的输入法组合键、原生 cancel、正常 Enter 和抽屉关闭行为。合成组合键必须保留原生默认动作，普通 Enter 必须阻止重复激活。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestProjectFilesBrowser$' -v ./internal/desktop`，验证工作区起点、系统目录、链接、上传选目录、截图和迟到的上传结果。
 - `node web-terminal/viewport-check.cjs` 覆盖侧栏宽度持久化、拖动期间的尺寸消息、抽屉、快捷键、输入法和触屏键盘。旧 WebView 的尺寸处理脚本仅保留在 fixtures 中模拟兼容行为。
-- `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面和手机标签菜单、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
+- `node web-terminal/tabs-check.cjs` 在模拟 HC 中验证桌面右键、键盘菜单、手机长按与滑动互斥、图标和状态灯、重命名、分组、关闭与重新打开、过期会话保护和二次确认。
 - `node web-terminal/panes-check.cjs` 用真实渲染器和模拟会话验证分屏、拖拽、焦点与输入法、最大化、后台暂停、单个连接恢复、手机选择和宽度切换。
 - macOS 可用 `AMBER_ROUNDS=5 node web-terminal/panes-bench.cjs "/path/to/Amber Web.app/Contents/MacOS/AmberWeb"`，需要本机的 hc、Python 3 和 Playwright。使用临时 HOME、独立 HC 会话和四个伪终端，在相同程序中交替测试全速与分级调度。核对每路输出字节及画布像素，再记录绘制次数、解析和绘制总耗时，以及三路输出下的按键回显。此测试使用本机回环网络，计时截止于画布绘制。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
@@ -154,3 +165,15 @@ function receive(bytes) {
 ### 现有 Ovis
 
 原有 `ovis-dictionaries` 页面继续使用兼容分支。仅当 100dvh 实测为零时才校正 `--app-height`，不接管现有终端的数据处理或绘制。新页面无需仿造 Ovis 的 DOM。
+
+## 工程预览开发
+
+`review.js` 处理终端命中、文件面板入口和取消请求。终端消息只提供候选路径，点击后从工作区绑定目录，使用 `review=file` 或 `review=eda` 的只读请求。三个预览页限于独立沙箱，以一次性的 MessageChannel 接收文件内容，不传项目句柄。查看器资源仅在点击后加载。
+
+绑定目录、读取源文件信息和下载期间，连续 12 秒没有进展会提示手动刷新。请求仍可继续。刷新、关闭或切换文件会取消旧请求。无压缩且长度已知的响应直接写入目标缓冲区，其余响应按实际接收字节执行相同的大小限制。
+
+离线资源的入口和构建脚本在 `web-terminal/preview`。普通 Go 构建无需 npm。升级查看器时运行 `bash web-terminal/preview/build.sh`，核对两份 HTML 及 LICENSE-preview。使用 EasyEDA Viewer（Apache-2.0）和 Three.js（MIT）。
+
+在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run 'Test(ReviewScope|TerminalReviewBrowser)$' -v ./internal/desktop`。可设置 AMBER_TEST_EPRO2、AMBER_TEST_GLB 为本地样本绝对路径，AMBER_TEST_EPRJ3 指向上游 samples/RA6E2-eprj3 目录。测试只向回环测试服务器的临时工程写入样本。
+
+可选的 `preview/step_glb.py` 由工程 Agent 用能导入 FreeCAD、Part 和 MeshPart 的 Python 运行。例如在仓库根目录执行 `python web-terminal/preview/step_glb.py "D:\Projects\Demo\output\case.step"`。首次导出写入同目录同名 GLB，更新时追加 `--replace`。对于 FCStd，先把待展示部分导出为同名 STEP。此工具只输出单色表面网格，坐标从毫米 Z 向上转换为米 Y 向上，不保留装配树、材质或参数。Amber 服务不会执行转换。

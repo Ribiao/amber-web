@@ -369,11 +369,10 @@ function touch(y, timeStamp=0) {
     return {touches:[{clientY:y,clientX:40}], timeStamp, preventDefault(){}, stopPropagation(){this.stopped=true;}};
 }
 
-test('holds still select after interrupting a fling or dismissing modifiers, without sending a tap', async () => {
+test('holding the terminal never selects or taps after interrupting a fling or dismissing modifiers', async () => {
     const {window, terminal:t, elements:e, handlers:h, msgs} = await boot();
     window.enableInput();
-    const rows=[];
-    window.amberTerminal.copyAt=(_,row)=>{rows.push(row)};
+    window.amberTerminal.copyAt=()=>assert.fail('hold opened selection');
     window.amberTerminal.tap=()=>assert.fail('hold triggered keyboard or paste');
     t.renderer.getCanvas=()=>({getBoundingClientRect:()=>({left:10,top:8,width:280,height:450})});
     const end=ms=>h.touchend({...touch(100,ms),changedTouches:touch(100).touches});
@@ -382,19 +381,16 @@ test('holds still select after interrupting a fling or dismissing modifiers, wit
     end(40);
     h.touchstart(touch(100));
     end(600);
-    assert.deepEqual(rows,[6]);
     e.ctrl.onclick();
     h.touchstart(touch(100));
     h.touchmove(touch(110,30));
     end(600);
-    assert.deepEqual(rows,[6,6]);
     h.touchstart(touch(100));
     h.touchmove(touch(126,35));
     end(600);
     h.touchstart(touch(100));
     h.touchcancel();
     end(600);
-    assert.deepEqual(rows,[6,6]);
     assert.deepEqual(msgs.map(m=>m.op),['keyPanel','keyPanel']);
     h.pagehide();
 });
@@ -906,6 +902,64 @@ function pointerTap(key) {
     key.onclick({detail:1, pointerType:'touch'});
 }
 
+test('Shift tap modifies one arrow, combines with Ctrl, and cancels cleanly', async () => {
+    const {window,elements:e,msgs,handlers:h,terminal:t}=await boot();
+    window.enableInput();
+    pointerTap(e.grip);
+    const bytes=()=>msgs.splice(0).filter(m=>m.op==='input').map(m=>m.text);
+    for(const [key,suffix] of Object.entries({left:'D',up:'A',down:'B',right:'C'})){
+        pointerTap(e.shift);
+        assert.equal(e.shift['aria-pressed'],'true');
+        assert.equal(e.edit.hidden,false);
+        pointerTap(e[key]);
+        assert.equal(e.shift['aria-pressed'],'false');
+        assert.equal(e.edit.hidden,true);
+        pointerTap(e[key]);
+        assert.deepEqual(bytes(),['\x1b[1;2'+suffix,'\x1b['+suffix]);
+    }
+    pointerTap(e.shift);pointerTap(e.shift);
+    assert.ok(e.edit.hidden);
+    pointerTap(e.shift);pointerTap(e.ctrl);pointerTap(e.left);
+    pointerTap(e.shift);pointerTap(e.grip);pointerTap(e.grip);pointerTap(e.tab);
+    assert.deepEqual(bytes(),['\x1b[1;6D','\t']);
+    e.direct.onclick();
+    if(e.dock.dataset.parked==='true')pointerTap(e.grip);
+    t.modes=[1];
+    pointerTap(e.shift);
+    assert.ok(e.edit.hidden);
+    pointerTap(e.right);pointerTap(e.right);
+    assert.deepEqual(bytes(),['\x1b[1;2C','\x1bOC']);
+    h.pagehide();
+});
+
+test('Shift slide sends only the chosen chord and holding an arrow repeats that chord until release',async()=>{
+    const {window,elements:e,msgs,handlers:h}=await boot();
+    window.enableInput();
+    pointerTap(e.grip);
+    e.shift.onpointerdown(point());
+    e.shift.onpointermove(point(50,45));
+    e.shift.onpointerup(point(50,45));
+    e.shift.onclick({detail:1,pointerType:'touch'});
+    e.shift.onpointerdown(point());
+    e.shift.onpointermove(point(90,45));
+    e.shift.onpointercancel(point());
+    e.shift.onpointerup(point(90,45));
+    const inputs=()=>msgs.filter(m=>m.op==='input').map(m=>m.text);
+    assert.deepEqual(inputs(),['\x1b[1;2A']);
+    assert.ok(e.variants.hidden);
+    pointerTap(e.shift);
+    e.down.onpointerdown(point());
+    await new Promise(resolve=>setTimeout(resolve,590));
+    e.down.onpointerup(point());
+    const seq=inputs();
+    assert.ok(seq.length>=3 && seq.slice(1).every(s=>s==='\x1b[1;2B'));
+    await new Promise(resolve=>setTimeout(resolve,115));
+    assert.deepEqual(inputs(),seq);
+    pointerTap(e.down);
+    assert.equal(inputs().at(-1),'\x1b[B');
+    h.pagehide();
+});
+
 test('direct Ctrl never opens another alphabet, IME and hardware send a single encoded chord', async () => {
     const {window,elements:e,handlers:h,msgs} = await boot();
     window.enableInput();
@@ -1137,7 +1191,7 @@ test('one toggle exposes all common keys, folds every layer and supports Android
     window.enableInput();
     const strip=asset('surface.html').split('<div id="access">')[1].split('</div>')[0];
     assert.ok(!strip.includes('unfold'));
-    for (const id of ['grip','direct','draft','mouse','layer','enter','back','ctrl']) assert.ok(strip.includes('id="'+id+'"'));
+    for (const id of ['grip','direct','draft','mouse','layer','enter','back','ctrl','shift']) assert.ok(strip.includes('id="'+id+'"'));
     for (const key of ['esc','tab','left','up','down','right']) assert.ok(strip.includes('data-key="'+key+'"'));
     const anchor=e.dock.style['--anchor'];
     for (let i=0;i<8;i++) {
@@ -1515,4 +1569,103 @@ test('parked grip indicates mouse mode until the terminal disables tracking', as
     assert.equal(e.dock.dataset.parked,'true');
     assert.equal(idleTimers.size,0);
     h.pagehide();
+});
+
+test('touch speed scales history drag and inertia independently of TUI and mouse preferences',async()=>{
+    const offsets=[];
+    for(const historySpeed of [.5,1,2]){
+        const {terminal:t,handlers:h,window,msgs,step}=await boot();
+        window.enableInput();
+        window.amberTerminal.wheelSpeed=()=>4;
+        window.amberTerminal.touchScroll=()=>({historySpeed,tuiSpeed:.25,tuiImmediate:true});
+        h.touchstart(touch(100));
+        h.touchmove(touch(228,80));
+        assert.equal(t.offset,10*historySpeed);
+        h.touchend(touch(228,81));
+        step(30);
+        step(60);
+        offsets.push(t.offset);
+        assert.deepEqual(msgs,[]);
+        h.pagehide();
+    }
+    assert.deepEqual(offsets,[6,13,26]);
+});
+
+test('touch TUI sensitivity and immediate response take effect on the next drag and stay bounded',async()=>{
+    const {terminal:t,handlers:h,window,msgs,step}=await boot();
+    window.enableInput();
+    t.buffer.active.type='alternate';
+    t.tracking=t.sgr=true;
+    let prefs;
+    window.amberTerminal.touchScroll=()=>prefs;
+    window.amberTerminal.wheelSpeed=()=>4;
+    let time=0;
+    const drag=(tuiSpeed,tuiImmediate,dy,ms)=>{
+        prefs={tuiSpeed,tuiImmediate,historySpeed:4};
+        const before=msgs.length;
+        h.touchstart(touch(50,time));
+        prefs={tuiSpeed:.25};
+        h.touchmove(touch(58,time+=10));
+        for(let i=1;i<=8;i++)h.touchmove(touch(58+dy*i,time+=ms));
+        h.touchend(touch(58+dy*8,time+=5));
+        step(200);
+        return msgs.length-before;
+    };
+    assert.equal(drag(.5,false,16,80),3);
+    assert.equal(drag(1,false,16,80),5);
+    assert.equal(drag(2,false,16,80),9);
+    assert.equal(drag(1,false,32,10),3);
+    assert.equal(drag(1,true,32,10),9);
+    assert.equal(drag(4,true,48,5),9);
+    for(const m of msgs)assert.match(m.text,/^\x1b\[<64;\d+;\d+M$/);
+    h.pagehide();
+});
+
+test('phone TUI drag starts promptly, retains sub-step travel and ignores reversal jitter',async()=>{
+    const {terminal:t,handlers:h,window,msgs}=await boot();
+    window.enableInput();
+    t.buffer.active.type='alternate';
+    t.tracking=t.sgr=true;
+    h.touchstart(touch(100));
+    h.touchmove(touch(107,10));
+    assert.equal(msgs.length,0);
+    h.touchmove(touch(111,20));
+    assert.equal(msgs.length,1);
+    h.touchmove(touch(139,70));
+    assert.equal(msgs.length,1);
+    h.touchmove(touch(140,80));
+    assert.equal(msgs.length,2);
+    h.touchmove(touch(134,120));
+    h.touchmove(touch(140,135));
+    h.touchmove(touch(135,150));
+    assert.equal(msgs.length,2);
+    h.touchmove(touch(132,160));
+    assert.equal(msgs.length,3);
+    assert.match(msgs.at(-1).text,/^\x1b\[<65;/);
+    h.pagehide();
+});
+
+test('phone TUI drag bounds SGR bursts, handles reversals and never replays on release',async()=>{
+    for (const count of [6,12,24,48]) {
+        const {terminal:t,handlers:h,window,msgs,step}=await boot();
+        window.enableInput();
+        t.buffer.active.type='alternate';
+        t.tracking=t.sgr=true;
+        h.touchstart(touch(50));
+        for(let i=1;i<=count;i++)h.touchmove(touch(50+384*i/count,240*i/count));
+        assert.ok(msgs.length>=6 && msgs.length<=8, String(msgs.length));
+        for(const m of msgs)assert.match(m.text,/^\x1b\[<64;\d+;\d+M$/);
+        h.touchmove(touch(410,245));
+        assert.match(msgs.at(-1).text,/^\x1b\[<65;\d+;\d+M$/);
+        const sent=msgs.length;
+        h.touchend(touch(410,250));
+        step(1000);
+        assert.equal(msgs.length,sent);
+        h.touchstart(touch(70,1100));
+        h.touchmove(touch(400,1180));
+        h.touchmove(touch(401,1260));
+        assert.equal(msgs.length,sent+1);
+        assert.match(msgs.at(-1).text,/^\x1b\[<64;\d+;\d+M$/);
+        h.pagehide();
+    }
 });

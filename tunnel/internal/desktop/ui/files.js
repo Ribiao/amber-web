@@ -146,7 +146,10 @@ window.amberFiles=(()=>{
     const next=client.scope?{path}:{share:child(folder,name)};
     let label;
     if(isDir)label=btn(name,()=>browse(next));
-    else if(type==='pdf'){
+    else if(client.scope&&['eda','model','html'].includes(window.amberReview?.kind(name))){
+      const root=directory.Path;
+      label=btn('预览 '+name,()=>window.amberReview.open(root,name,true));
+    }else if(type==='pdf'){
       label=node('a');label.href=client.pdf(folder,name);label.target='_blank';label.rel='noopener noreferrer';label.title='在浏览器中打开 PDF';
     }else if(canPreview)label=btn('预览 '+name,()=>showPreview(name,type));
     else label=node('div');
@@ -332,6 +335,7 @@ window.amberFiles=(()=>{
     open(null);
   }
   return {
+    openFolder:path=>open({path}),
     atStandaloneRoot:()=>document.body.classList.contains('fileStart')&&preview.hidden&&!choice,
     navigate(files){
       if(files&&!panel.open)open(fileContext());

@@ -59,6 +59,9 @@ function snapshot(historyOnly) {
 }
 
 onmessage = ({data}) => {
+  // A page may be recycled while the length stays unchanged or shrinks.
+  const writing=data.op==='write';
+  const before=writing && !vt.isAlternateScreen() ? vt.exports.amber_history_evicted(vt.handle) : null;
   switch (data.op) {
     case 'init': {
       const instance = new WebAssembly.Instance(data.module,{env:{log(){}}});
@@ -76,6 +79,8 @@ onmessage = ({data}) => {
   }
   const frame = snapshot(data.op==='history');
   const transfer = [frame.cells.buffer, frame.wraps.buffer];
+  frame.evicted = before===null || frame.alternate ? 0 :
+    (vt.exports.amber_history_evicted(vt.handle)-before)>>>0;
   // Keep a short backscroll ready for a wheel + immediate click. Larger
   // histories only cross the boundary while viewing scrollback.
   if (data.op!=='history' && frame.history && (data.includeHistory || frame.history*frame.cols<=8192)) {

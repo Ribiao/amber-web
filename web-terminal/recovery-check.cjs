@@ -17,7 +17,7 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,resources=fals
   const terminals=Array.from({length:8},(_,i)=>({
     Address:'t'+(i+1),Created:100+i,Title:'shell',Group:'Demo',Program:'cat',State:'live',Folder:'/demo'
   }));
-  const peer={samples:0,events:[],streams:[],errors:[],inputs:[],lists:0,engines:0,engineDown:false,ignore:new Set()};
+  const peer={samples:0,events:[],streams:[],errors:[],inputs:[],lists:0,listFailures:0,listStatus:0,engines:0,engineDown:false,ignore:new Set()};
   page.on('pageerror',e=>peer.errors.push(e.message));
   // The emulated clock hides PerformanceNavigationTiming on history loads.
   if(!realNavigation)await page.clock.install();
@@ -38,6 +38,8 @@ async function fixture(browser,{phone=false,memory=8,legacy=false,resources=fals
       assert.equal(route.request().postDataJSON().op,'list');
       peer.lists++;
       if(peer.denied)return route.fulfill({status:403,body:'denied'});
+      if(peer.listFailures){peer.listFailures--;return route.fulfill({status:503,body:'synthetic failure'})}
+      if(peer.listStatus)return route.fulfill({status:peer.listStatus,body:'synthetic failure'});
       return route.fulfill({json:terminals,headers:legacy?{}:{'Amber-Resume':'1','Amber-Resources':resources?'1':'0'}});
     }
     if(!/^[a-z0-9.-]+$/.test(name))return route.abort();
@@ -109,6 +111,236 @@ async function resourceBar(browser){
   await phone.close();
   console.log('PASS desktop resource bar, background, narrow and touch suppression');
 }
+async function listRecovery(browser){
+  const {page,peer,hide,close,terminals}=await fixture(browser,{start:false});
+  const initial=peer.lists;
+  peer.listFailures=1;
+  terminals.push({Address:'t9',Created:109,Title:'shell',Group:'Demo',Program:'cat',State:'live',Folder:'/demo'});
+  await peer.events[0].ws.send('["t9","new"]');
+  await until(()=>peer.lists===initial+1);
+  await page.waitForFunction(()=>!!refreshTimer&&get('status').textContent==='HC 未连接');
+  assert.equal(await page.evaluate(()=>rows.some(t=>t.Address==='t9')),false);
+  await until(()=>peer.lists===initial+2);
+  await page.waitForFunction(()=>rows.some(t=>t.Address==='t9'));
+  assert.equal(peer.events.length,1,'the open event stream must not be replaced');
+  const healthy=peer.lists;
+  await page.clock.fastForward(65000);
+  assert.equal(peer.lists,healthy,'a successful list must stop all retries');
+
+  peer.listStatus=503;
+  await peer.events[0].ws.send('["t9","done"]');
+  await until(()=>peer.lists===healthy+1);
+  await page.waitForFunction(()=>!!refreshTimer);
+  await page.clock.fastForward(900);
+  assert.equal(peer.lists,healthy+1,'the first retry must back off');
+  await page.clock.fastForward(200);
+  await until(()=>peer.lists===healthy+2);
+  await page.waitForFunction(()=>!!refreshTimer);
+  await page.clock.fastForward(1800);
+  assert.equal(peer.lists,healthy+2,'consecutive failures must increase the delay');
+  await hide(true);
+  await page.clock.fastForward(65000);
+  assert.equal(peer.lists,healthy+2,'a hidden page must not retry');
+  await hide(false);
+  await until(()=>peer.lists===healthy+3);
+  await page.waitForFunction(()=>!!refreshTimer);
+  await page.evaluate(()=>dispatchEvent(new Event('offline')));
+  const offline=peer.lists;
+  await page.clock.fastForward(65000);
+  assert.equal(peer.lists,offline,'an offline page must not retry');
+  await page.evaluate(()=>dispatchEvent(new Event('online')));
+  await until(()=>peer.lists===offline+1);
+  await page.waitForFunction(()=>!!refreshTimer);
+  await page.evaluate(()=>dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+  const left=peer.lists;
+  await page.clock.fastForward(65000);
+  assert.equal(peer.lists,left,'a discarded page must not retry');
+  await close();
+
+  for(const status of [401,403]){
+    const denied=await fixture(browser,{start:false});
+    denied.peer.listStatus=status;
+    const before=denied.peer.lists;
+    await denied.page.evaluate(()=>refresh());
+    assert.equal(denied.peer.lists,before+1);
+    assert.ok(await denied.page.evaluate(()=>!refreshTimer&&!pendingRefresh));
+    await denied.page.clock.fastForward(65000);
+    assert.equal(denied.peer.lists,before+1,status+' must not start an authorization retry loop');
+    await denied.close();
+  }
+  console.log('PASS list retry with live events, backoff, healthy idle, background, offline, leave and access refusal');
+}
+async function stalledPreview(browser){
+  const {page,close}=await fixture(browser);
+  await page.evaluate(()=>{
+    const original=window.fetch;
+    window.fetch=(url,options)=>{
+      if(url==='/workspace/files'){
+        if(window.blockBind)return new Promise(resolve=>window.finishBind=resolve);
+        return Promise.resolve(new Response(JSON.stringify({token:'fixture',path:'/demo'})));
+      }
+      if(typeof url==='string'&&url.startsWith('/download?')){
+        const headers=window.unknown?{}:{'Content-Length':'4'};
+        const body=new ReadableStream({start(c){window.stream=c}});
+        return Promise.resolve(new Response(body,{headers}));
+      }
+      return original(url,options);
+    };
+    window.blockBind=true;
+    amberReview.open('/demo','one.txt');
+  });
+  const status=()=>page.textContent('#reviewStatus');
+  await page.clock.fastForward(13000);
+  assert.match(await status(),/刷新重试/);
+  await page.evaluate(()=>{
+    window.blockBind=false;
+    get('reviewReload').click();
+    finishBind(new Response('stale'));
+  });
+  await page.waitForFunction(()=>window.stream);
+  await page.clock.fastForward(13000);
+  assert.match(await status(),/刷新重试/);
+  await page.evaluate(()=>stream.enqueue(new TextEncoder().encode('ok')));
+  assert.match(await status(),/50%/);
+  await page.clock.fastForward(13000);
+  assert.match(await status(),/刷新重试/);
+  await page.evaluate(()=>{
+    window.oldStream=stream;
+    window.unknown=true;
+    amberReview.open('/demo','two.txt');
+  });
+  await page.waitForFunction(()=>stream!==oldStream);
+  await page.evaluate(()=>{
+    stream.enqueue(new TextEncoder().encode('new'));stream.close();
+    oldStream.enqueue(new TextEncoder().encode('!!'));oldStream.close();
+  });
+  await page.locator('#reviewBody pre').waitFor();
+  await page.clock.fastForward(60000);
+  assert.equal(await status(),'文本');
+  assert.equal(await page.textContent('#reviewBody'),'new');
+  await close();
+  console.log('PASS preview stall, retry, streaming progress, late completion and timer cleanup');
+}
+async function exposeTerminal(page){
+  await page.route('**/screen.js*',route=>{
+    const source=require('node:fs').readFileSync(path.join(ui,'screen.js'),'utf8');
+    return route.fulfill({contentType:'text/javascript',body:source.replace('term.open(el);','term.open(el);window.testTerm=term;')});
+  });
+}
+async function mobileCatchUp(browser){
+  const {page,peer,open,close}=await fixture(browser,{phone:true,start:false,realNavigation:true});
+  await exposeTerminal(page);
+  await page.evaluate(()=>{
+    const create=window.createTerminalBatcher;
+    window.queued=0;
+    window.createTerminalBatcher=options=>{
+      const queue=create(options),push=queue.push;
+      queue.push=part=>{push(part);window.queued+=part.length};
+      return queue;
+    };
+  });
+  await open(1);
+  const stream=peer.streams[0];
+  stream.ws.send(Buffer.from('old'));
+  await until(()=>stream.credit===3);
+  await page.evaluate(()=>{
+    const w=active.frame.contentWindow,t=w.testTerm;
+    window.restored=[];
+    const painted=w.amberTerminal.afterPaint;
+    w.amberTerminal.afterPaint=ms=>{
+      painted(ms);
+      const row=t.wasmTerm.getLine(t.rows-2);
+      const line=String.fromCodePoint(...row.map(c=>c.codepoint||32)).trim();
+      if(line)restored.push([line,t.getViewportY()]);
+    };
+  });
+  await open(2);
+  const payload=Buffer.from(Array.from({length:36000},(_,i)=>'row-'+i+' abcdefghijklmnop\r\n').join(''));
+  for(let i=0;i<payload.length;i+=65536)stream.ws.send(payload.subarray(i,i+65536));
+  await page.waitForFunction(n=>queued===n,payload.length+3);
+  assert.equal(stream.credit,3);
+  await open(1);
+  await until(()=>stream.credit===payload.length+3);
+  await page.waitForFunction(()=>restored.some(([line])=>line.startsWith('row-35999 ')));
+  const result=await page.evaluate(()=>restored);
+  assert.deepEqual(result.filter(([line])=>line.startsWith('row-')).map(([s,y])=>[s.split(' ')[0],y]),[['row-35999',0]]);
+  assert.equal(peer.streams.length,2);
+  assert.deepEqual(peer.inputs,[]);
+  await close();
+  console.log('PASS mobile resume renders the last row without playing queued output on screen');
+}
+async function readingPosition(browser,phone){
+  const {page,open,close}=await fixture(browser,{phone,start:false,realNavigation:true});
+  // Inspect the actual pinned engine and the same rows the user can copy.
+  await exposeTerminal(page);
+  await open(1);
+  const result=await page.evaluate(async()=>{
+    const w=active.frame.contentWindow,t=w.testTerm;
+    const frame=()=>new Promise(resolve=>w.requestAnimationFrame(resolve));
+    const encode=new TextEncoder();
+    let n=0;
+    const append=count=>w.receive(encode.encode(Array.from({length:count},()=>'row-'+n+++'\r\n').join('')));
+    await append(400);
+    const first=50;
+    t.scrollToLine(t.getScrollbackLength()-first);
+    const top=()=>t.getScrollbackLine(t.getScrollbackLength()-t.getViewportY())
+      ?.map(c=>String.fromCodePoint(c.codepoint||32)).join('').trim();
+    for(let i=0;i<60&&!top();i++)await frame();
+    const original=top();
+    const seen=new Set([original]);
+    const start=t.getViewportY();
+    // Fill more than two native pages. Keep the first visible line even
+    // if its page was recycled while the reader was paused.
+    for(let i=0;i<16;i++){
+      await append(80);
+      seen.add(top());
+    }
+    const advance=t.getViewportY()-start;
+    // A drag completing while a write is pending must not lose its delta.
+    const pending=append(11);
+    t.scrollLines(7);
+    await pending;
+    const moved=top();
+    t.scrollToBottom();
+    await append(3);
+    return {seen:[...seen],advance,moved,offset:t.getViewportY(),latest:w.document.getElementById('latest').hidden};
+  });
+  assert.deepEqual(result,{seen:['row-50'],advance:1280,moved:'row-57',offset:0,latest:true});
+  await close();
+  console.log('PASS',phone?'phone':'desktop','reading anchor across page eviction, concurrent gesture and return to live');
+}
+
+async function initialPaint(browser){
+  const {page,close}=await fixture(browser,{phone:true,realNavigation:true});
+  await page.emulateMedia({colorScheme:'light'});
+  await page.evaluate(()=>{layout.theme='dark';persist()});
+  await page.addInitScript(()=>{
+    if(top!==window)return;
+    window.startFrames=[];
+    function sample(){
+      if(!document.body || !document.getElementById('home'))return requestAnimationFrame(sample);
+      const home=document.getElementById('home');
+      startFrames.push([getComputedStyle(document.documentElement).backgroundColor,
+        !!home.getClientRects().length&&getComputedStyle(home).visibility==='visible']);
+      if(!document.body.classList.contains('inTerminal'))requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+  });
+  await page.route('**/api',async route=>{await wait(320);await route.fallback()},{times:1});
+  await page.route('**/settings.js*',async route=>{await wait(180);await route.fallback()},{times:1});
+  await page.reload();
+  await page.waitForFunction(()=>active?.active()&&!document.body.hasAttribute('data-starting'));
+  const samples=await page.evaluate(()=>startFrames);
+  assert.ok(samples.length>2);
+  assert.ok(samples.every(([bg,home])=>bg==='rgb(18, 22, 25)'&&!home),JSON.stringify(samples));
+  await page.route('**/api',route=>route.fulfill({status:503,body:'offline'}),{times:1});
+  await page.reload();
+  await page.waitForFunction(()=>!document.body.hasAttribute('data-starting')&&get('status').textContent==='HC 未连接');
+  assert.ok(await page.locator('#home').isVisible());
+  await close();
+  console.log('PASS dark initial paint on a light OS, delayed scripts and restore, failed startup recovers');
+}
+
 async function workerIsolation(browser){
   const {page,peer,open,close}=await fixture(browser,{phone:true,start:false,realNavigation:true});
   const marker='synthetic-private-terminal-output';
@@ -416,8 +648,13 @@ async function historyReturn(browser){
 (async()=>{
   const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_PATH});
   try{
+    await mobileCatchUp(browser);
+    await stalledPreview(browser);
+    await initialPaint(browser);
+    await readingPosition(browser,true);await readingPosition(browser,false);
     await workerIsolation(browser);
     await resourceBar(browser);
+    await listRecovery(browser);
     await engineRecovery(browser);
     await cache(browser,false,8,5);await cache(browser,true,4,3);await cache(browser,true,2,1);
     await recovery(browser,false);await recovery(browser,true);

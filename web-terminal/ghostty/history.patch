@@ -1,0 +1,14 @@
+--- a/src/terminal/PageList.zig
++++ b/src/terminal/PageList.zig
+@@ -150,4 +150,5 @@
+ /// specifically for scrollbar information so we can have the total size.
+ total_rows: usize,
++amber_evicted: u32 = 0,
+
+ /// The list of tracked pins. These are kept up to date automatically.
+@@ -2464,4 +2465,5 @@
+         // Decrease our total row count from the pruned page and then
+         // add one for our new row.
++        self.amber_evicted +%= first.data.size.rows;
+         self.total_rows -= first.data.size.rows;
+         self.total_rows += 1;

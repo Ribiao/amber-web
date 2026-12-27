@@ -27,3 +27,10 @@ pub export fn amber_row_continues(ptr: ?*anyopaque, row: u32) bool {
     const ref = pages.getCell(.{ .screen = .{ .y = row } }) orelse return false;
     return ref.row.wrap_continuation;
 }
+
+// scrollback_length alone loses the distance scrolled when a full page
+// is recycled during the same write that appends one or more lines.
+pub export fn amber_history_evicted(ptr: ?*anyopaque) u32 {
+    const wrapper: *const TerminalWrapper = @ptrCast(@alignCast(ptr orelse return 0));
+    return wrapper.terminal.screens.active.pages.amber_evicted;
+}

@@ -74,7 +74,47 @@ async function openTerminalWorker(module, term, fail) {
     }
     return cells;
   }
-  function apply(frame) {
+  // During a read, keep a bounded prefix of pages Ghostty has recycled.
+  // Reuse immutable frames, so links and combining marks share the same
+  // coordinates as the cells. Release them as soon as we return to live.
+  const prefix=[],maxPinBytes=6*1024*1024;
+  let pinned=0, pinBytes=0, adjusting=false, advanced=0;
+  function releasePrefix() {
+    if(!pinned)return;
+    prefix.length=pinned=pinBytes=0;
+    // An absolute selection cannot be carried across discarded history.
+    term.clearSelection();
+  }
+  function locate(y) {
+    for(const page of prefix){
+      if(y<page.rows)return [page.frame,y];
+      y-=page.rows;
+    }
+    return y<live.history ? [history,y] : [live,y-live.history];
+  }
+  function apply(frame,output=false) {
+    // Read the offset on completion, after any gesture during this write.
+    const offset=term.getViewportY();
+    const removed=frame.evicted;
+    advanced=frame.history-live.history+removed;
+    const continuous=offset&&!live.alternate&&!frame.alternate&&frame.cols===live.cols;
+    if(!continuous || (output && (advanced<0 || !frame.history)))releasePrefix();
+    else if(removed){
+      if(history && removed<=live.history && history.cells.byteLength<=maxPinBytes){
+        // At the limit, evict the oldest snapshot only. Discarding the
+        // entire prefix at once would skip several screens of newer rows.
+        while(prefix.length>=3 || pinBytes+history.cells.byteLength>maxPinBytes){
+          const oldest=prefix.shift();
+          pinned-=oldest.rows;
+          pinBytes-=oldest.frame.cells.byteLength;
+          term.clearSelection();
+        }
+        prefix.push({frame:history,rows:removed});
+        pinned+=removed;
+        pinBytes+=history.cells.byteLength;
+      }else releasePrefix();
+    }
+    if(output && removed && !pinned && !live.alternate)term.clearSelection();
     live=frame;
     history=frame.back;
     // A single paint can cover several completed worker jobs. Preserve
@@ -82,6 +122,12 @@ async function openTerminalWorker(module, term, fail) {
     full ||= frame.full;
     if(!full)for(const row of frame.changed)changed.add(row);
     decoded=false;
+    if(output && offset){
+      adjusting=true;
+      try {
+        term.scrollToLine(continuous ? offset+Math.max(0,advanced) : 0);
+      } finally { adjusting=false; }
+    }
   }
   const grid={
     get cols(){return live.cols},get rows(){return live.rows},
@@ -104,19 +150,26 @@ async function openTerminalWorker(module, term, fail) {
       if(y<0||y>=live.rows)return null;
       return grid.getViewport().slice(y*live.cols,(y+1)*live.cols);
     },
-    getScrollbackLength:()=>live.history,
+    getScrollbackLength:()=>live.history+pinned,
+    scrollAdvance:()=>advanced,
     getScrollbackLine(y){
-      if(!history||y<0||y>=live.history)return null;
-      return decode(history,y*live.cols,live.cols,[]);
+      if(y<0||y>=live.history+pinned)return null;
+      const [frame,row]=locate(y);
+      return frame?decode(frame,row*live.cols,live.cols,[]):null;
     },
-    rowContinues:y=>!!(y<live.history?history?.wraps[y]:live.wraps[y-live.history]),
+    rowContinues(y){
+      const [frame,row]=locate(y);
+      return !!frame?.wraps[row];
+    },
     linkAt(y,x){
-      const frame=y<live.history?history:live;
-      const index=(y<live.history?y:y-live.history)*live.cols+x;
-      return frame?.urls[frame.links.get(index)]??null;
+      const [frame,row]=locate(y);
+      return frame?.urls[frame.links.get(row*live.cols+x)]??null;
     },
     getGrapheme:(y,x)=>live.marks.get(y*live.cols+x),
-    getScrollbackGrapheme:(y,x)=>history?.marks.get(y*live.cols+x),
+    getScrollbackGrapheme(y,x){
+      const [frame,row]=locate(y);
+      return frame?.marks.get(row*live.cols+x);
+    },
     getGraphemeString:(y,x)=>String.fromCodePoint(...(grid.getGrapheme(y,x)||[32])),
     getScrollbackGraphemeString:(y,x)=>String.fromCodePoint(...(grid.getScrollbackGrapheme(y,x)||[32])),
     resize(cols,rows){
@@ -134,12 +187,13 @@ async function openTerminalWorker(module, term, fail) {
     if(typeof bytes==='string')bytes=new TextEncoder().encode(bytes); // Kitty cursor motion
     else if(bytes.byteLength!==bytes.buffer.byteLength)bytes=bytes.slice();
     const frame=await request({op:'write',bytes,includeHistory:term.getViewportY()>0});
-    apply(frame);
+    apply(frame,true);
     if(frame.response)window.amberTerminal.postMessage(JSON.stringify({op:'automatic',text:frame.response}));
     if(bytes.includes(7))term.bellEmitter.fire();
   };
   return {
-    enqueue, close,
+    enqueue, close, releasePrefix,
+    get adjusting(){return adjusting},
     async resize(cols,rows) {
       apply(await request({op:'resize',cols,rows,includeHistory:term.getViewportY()>0}));
     },
@@ -158,6 +212,6 @@ async function openTerminalWorker(module, term, fail) {
       }
       return true;
     },
-    retainedBytes:()=>live.heap+live.cells.byteLength+(history?.cells.byteLength||0)
+    retainedBytes:()=>pinBytes+live.heap+live.cells.byteLength+(history?.cells.byteLength||0)
   };
 }

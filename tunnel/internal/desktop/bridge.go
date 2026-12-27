@@ -32,6 +32,7 @@ type server struct {
 	updates                         *update.Manager
 	events                          eventHub
 	panes                           *PaneGroups
+	workspaces                      *Workspaces
 }
 type action struct {
 	Op, Address, Program, Folder, Text string
@@ -117,6 +118,26 @@ func program(name, app string, args []string) string {
 	return "Shell"
 }
 
+func agentName(name string) string {
+	switch strings.ToLower(strings.TrimSuffix(strings.TrimSpace(name), ".js")) {
+	case "kimi-code", "kimi":
+		return "kimi"
+	case "claude-code", "claude":
+		return "claude"
+	case "codex":
+		return "codex"
+	case "gemini":
+		return "gemini"
+	case "opencode":
+		return "opencode"
+	case "aider":
+		return "aider"
+	case "agy", "antigravity", "antigravity-cli":
+		return "antigravity"
+	}
+	return ""
+}
+
 // The browser never receives raw argv, environment, screen text or arbitrary labels from a list.
 func (t terminal) tab() tab {
 	start := t.Cwd
@@ -132,12 +153,9 @@ func (t terminal) tab() tab {
 	}
 	title := first(t.Labels["ovis.pane"], t.Labels["ovis.tab"], t.Name, t.Title)
 	tool := program(name, app, t.Argv)
-	agent := ""
-	for _, v := range []string{app, executableName(name, t.Argv)} {
-		switch strings.ToLower(strings.TrimSuffix(v, ".js")) {
-		case "codex", "claude", "gemini", "opencode", "aider":
-			agent = strings.ToLower(strings.TrimSuffix(v, ".js"))
-		}
+	agent := agentName(app)
+	if agent == "" {
+		agent = agentName(executableName(name, t.Argv))
 	}
 	return tab{Address: t.Address, Title: title, Group: first(t.Labels["ovis.workspace"], t.Labels["herdr.space"]), Folder: t.Cwd, StartFolder: start, Program: tool, State: t.State, Created: t.Created, Agent: agent}
 }
@@ -221,13 +239,20 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		action
 		IncludePanes bool
 		Change       *paneChange
+		Edit         *workspaceEdit
 	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&req) != nil {
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, maxWorkspaceBytes)).Decode(&req) != nil {
 		http.Error(w, "请求格式错误", 400)
 		return
 	}
 	a := req.action
-	if a.Op == "panes" {
+	if a.Op == "workspaces" {
+		if s.workspaces == nil || req.Edit == nil {
+			http.Error(w, "不支持工作区操作", 400)
+			return
+		}
+		a = action{Op: "list"}
+	} else if a.Op == "panes" {
 		if s.panes == nil || req.Change == nil {
 			http.Error(w, "不支持此分屏操作", 400)
 			return
@@ -237,17 +262,36 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		a = action{Op: "list"}
 	}
 	result, err := s.request(r.Context(), a)
-	if err == nil && s.panes != nil && a.Op == "list" && (req.Op == "panes" || req.IncludePanes) {
+	if err != nil && req.Op == "list" {
+		// List failures mean HC is temporarily unavailable. Conflicts on
+		// mutations use 409 and are never blindly replayed.
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if err == nil && req.Op == "workspaces" {
+		result, err = s.workspaces.snapshot(result.([]tab), req.Edit)
+	} else if err == nil && a.Op == "list" && (req.Op == "panes" || req.IncludePanes) {
 		var change *paneChange
 		if req.Op == "panes" {
 			change = req.Change
 		}
 		var groups [][]string
-		groups, err = s.panes.snapshot(result.([]tab), change)
+		if s.panes != nil {
+			groups, err = s.panes.snapshot(result.([]tab), change)
+		}
 		if change != nil {
 			result = true
-		} else {
-			result = map[string]any{"tabs": result, "groups": groups}
+		} else if s.panes != nil || s.workspaces != nil {
+			snapshot := map[string]any{"tabs": result, "groups": groups}
+			if s.workspaces != nil && err == nil {
+				state, readErr := s.workspaces.snapshot(result.([]tab), nil)
+				if readErr != nil {
+					snapshot["workspaceError"] = readErr.Error()
+				} else {
+					snapshot["workspaces"] = state
+				}
+			}
+			result = snapshot
 		}
 	}
 	if err != nil {
@@ -308,6 +352,7 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}()
+		spacesChanged := s.workspaces.watch()
 		events, unsub := s.subscribe()
 		defer unsub()
 		changed := s.panes.watch()
@@ -317,6 +362,9 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
+			case <-spacesChanged:
+				spacesChanged = s.workspaces.watch()
+				msg = signal{"", "workspaces"}
 			case <-changed:
 				changed = s.panes.watch()
 				msg = signal{"", "panes"}

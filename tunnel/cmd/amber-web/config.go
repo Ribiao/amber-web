@@ -59,6 +59,7 @@ type options struct {
 	auth *access.Manager
 	config
 	panes         *desktop.PaneGroups
+	workspaces    *desktop.Workspaces
 	updates       *update.Manager
 	path          string
 	local, remote bool

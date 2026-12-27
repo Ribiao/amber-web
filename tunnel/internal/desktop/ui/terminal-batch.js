@@ -1,7 +1,7 @@
 'use strict';
 // A scheduler belongs to one attachment. Queued lengths and credit refer to
 // original terminal bytes, including while a Zstd block is still compressed.
-window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receive,invalid}){
+window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receive,invalid,mobile=false}){
   const KiB=1024,step=8*KiB,maxSlice=128*KiB,frameCap=256*KiB;
   const queue=[];
   let head=0,backlog=0,scratch,tail,scheduled=null,commitUntil=0;
@@ -89,6 +89,29 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
   // consume input. Leave further data compressed in the HC receive window.
   const capacity=4;
   let outstanding=0, generation=0;
+  // Hidden panes retain compressed output. On a phone, present the caught-up
+  // grid once, without changing parse order, credit or the reading anchor.
+  // Never wait for network silence or extend the deadline on new arrivals.
+  const catchUpLimit=120;
+  let paused=false,initial=mobile,catchUpUntil=0;
+  function resume(){
+    const restoring=paused&&mobile&&(backlog||outstanding);
+    paused=false;
+    if(restoring){
+      const at=now();
+      catchUpUntil=at+catchUpLimit;
+      // Start the worker on activation, just like the first live packet.
+      // Use the normal frame budget and leave any remainder to the scheduler.
+      if(backlog&&scheduled===null&&foreground()&&visible())return drain(at);
+    }
+    schedule();
+  }
+  function deferPaint(){
+    if(!catchUpUntil)return false;
+    if((backlog||outstanding)&&now()<catchUpUntil)return true;
+    catchUpUntil=0;
+    return false;
+  }
   function submit(limit,interactive=false){
     if(outstanding>=capacity)return false;
     const start=now();
@@ -178,6 +201,10 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
   function push(part){
     if(!part.length||part.length>64*KiB||backlog+part.length>2*1024*KiB)return invalid();
     queue.push(part);backlog+=part.length;
+    if(initial){
+      initial=false;
+      if(visible()&&now()>=gestureUntil&&!echoUntil)catchUpUntil=now()+catchUpLimit;
+    }
     if(!visible())return;
     if(scheduled!==null&&backlog<step&&!echoUntil)return;
     const at=now();
@@ -226,6 +253,7 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
     commitUntil=0;
   }
   function pause(){
+    paused=true;catchUpUntil=0;
     releaseDelay();
     if(scheduled!==null)cancelAnimationFrame(scheduled);
     scheduled=null;lastFrame=undefined;lastWrite=-Infinity;limitBytes=frameCap;paintMs=null;
@@ -235,17 +263,18 @@ window.createTerminalBatcher=function({visible,foreground=()=>true,decode,receiv
     generation++;outstanding=0;
     pause();queue.length=head=backlog=0;scratch=tail=null;
   }
-  return {push,pause,clear,beforePaint,resume:schedule,
+  return {push,pause,clear,beforePaint,resume,deferPaint,
     afterPaint(ms){
       if(!Number.isFinite(ms)||ms<0)return;
       paintMs=paintMs===null?ms:paintMs+(ms-paintMs)*(ms>paintMs ? .6 : .2);
     },
     expectEcho(length=1){
+      catchUpUntil=0;
       const at=now();
       collectUntil=0;limitBytes=frameCap;
       const inFlight=at<echoUntil?Math.max(0,echoParts-2):0;
       echoParts=backlog<=4096&&length>0&&length<=64?3+Math.min(inFlight,3):0;
       echoUntil=echoParts?at+350:0;
     },
-    gesture(){collectUntil=0;limitBytes=frameCap;gestureUntil=now()+130;if(coalesce!==null)schedule()}};
+    gesture(){catchUpUntil=collectUntil=0;limitBytes=frameCap;gestureUntil=now()+130;if(coalesce!==null)schedule()}};
 };

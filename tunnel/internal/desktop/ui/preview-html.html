@@ -1,0 +1,11 @@
+<!doctype html><html><meta charset="utf-8"><title>HTML</title>
+<script>
+addEventListener('message',e=>{
+  if(e.source!==parent||!e.ports[0])return;
+  const text=new TextDecoder().decode(e.data.bytes);
+  document.open();
+  document.write(text);
+  document.close();
+  e.ports[0].postMessage({ready:true});
+},{once:true});
+</script></html>

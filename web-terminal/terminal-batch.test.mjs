@@ -5,7 +5,7 @@ import vm from 'node:vm';
 
 const source=readFileSync(new URL('../tunnel/internal/desktop/ui/terminal-batch.js',import.meta.url),'utf8');
 const K=1024;
-function harness(rate=.9,completion){
+function harness(rate=.9,completion,mobile=false){
   let at=0,stamp=0,id=0,visible=true,errors=0,decoded=0;
   let foreground=true;
   const timers=new Map();
@@ -19,7 +19,7 @@ function harness(rate=.9,completion){
   };
   vm.runInNewContext(source,ctx);
   const queue=ctx.window.createTerminalBatcher({
-    visible:()=>visible,
+    mobile,visible:()=>visible,
     foreground:()=>foreground,
     decode(part){
       if(!part.kind)return part;
@@ -305,6 +305,59 @@ test('continuous synchronized output makes progress at every paint, even across 
   assert.equal(h.frames.size,0);
   assert.equal(h.decoded,blocks);
   assert.ok(Buffer.concat(h.writes).equals(updates));
+});
+
+test('mobile restore waits for the last parser job, even after the byte queue drains',async()=>{
+  const jobs=[];
+  const h=harness(.2,()=>new Promise(resolve=>jobs.push(resolve)),true);
+  h.hide();
+  const data=Buffer.alloc(64*K,42);
+  for(let i=0;i<8;i++)h.push(block(data));
+  h.show();h.frame();
+  assert.equal(h.queue.deferPaint(),true);
+  while(size(h.writes)<8*data.length){
+    jobs.splice(0).forEach(done=>done());
+    await Promise.resolve();
+    h.frame();
+  }
+  assert.equal(h.queue.deferPaint(),true);
+  jobs.splice(0).forEach(done=>done());
+  await Promise.resolve();
+  assert.equal(h.queue.deferPaint(),false);
+  assert.ok(Buffer.concat(h.writes).equals(Buffer.alloc(8*data.length,42)));
+  assert.equal(h.frames.size+h.timers.size,0);
+});
+
+test('mobile first screen coalesces a burst but never waits for another packet',()=>{
+  const h=harness(.5,undefined,true);
+  for(let i=0;i<8;i++)h.push(Buffer.alloc(64*K));
+  assert.equal(h.queue.deferPaint(),true);
+  h.finish();
+  assert.equal(h.queue.deferPaint(),false);
+  assert.equal(size(h.writes),512*K);
+  h.hide();h.show();
+  assert.equal(h.queue.deferPaint(),false);
+  assert.equal(h.frames.size+h.timers.size,0);
+});
+
+test('bounded mobile catch-up yields to input and never holds ordinary active output',()=>{
+  for(const action of ['gesture','expectEcho','clear','deadline','desktop','active']){
+    const h=harness(.5,undefined,action!=='desktop');
+    h.push(Buffer.from('first'));
+    assert.equal(h.queue.deferPaint(),false);
+    if(action!=='active')h.hide();
+    for(let i=0;i<24;i++)h.push(Buffer.alloc(64*K));
+    if(action!=='active')h.show();
+    if(action==='active'||action==='desktop'){
+      assert.equal(h.queue.deferPaint(),false);
+      continue;
+    }
+    assert.equal(h.queue.deferPaint(),true);
+    if(action==='deadline'){h.frame(140);h.queue.resume()}
+    else h.queue[action]();
+    assert.equal(h.queue.deferPaint(),false);
+    h.finish();
+  }
 });
 
 test('corrupt blocks, oversized frames and unread output are bounded before delivery',()=>{
