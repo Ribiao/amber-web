@@ -159,6 +159,26 @@ async function check(browser,touch){
   await page.waitForFunction(()=>document.querySelector('#chatHistory').textContent.includes('增加一条'));
   assert.equal(await page.evaluate(()=>document.querySelector('#chatScroll').scrollTop),84,'reading history must not jump');
   assert.equal(await page.isVisible('#chatLatest'),true);
+  await input.fill('临时草稿一');
+  await page.evaluate(()=>openTab(rows[1]));
+  assert.equal(await page.isHidden('#chatPanel'),true);
+  await click('#chatToggle');
+  await page.waitForSelector('.chatEmpty');
+  assert.equal(await input.inputValue(),'');
+  await input.fill('临时草稿二');
+  await page.evaluate(()=>openTab(rows[0]));
+  await page.waitForSelector('#chatHistory article');
+  assert.equal(await input.inputValue(),'临时草稿一');
+  assert.equal(await page.evaluate(()=>get('chatScroll').scrollTop),84);
+  assert.equal(await page.evaluate(()=>[localStorage,sessionStorage,window.history.state].some(v=>JSON.stringify(v).includes('临时草稿'))),false);
+  chats.t2.binding='changed';
+  await page.evaluate(()=>openTab(rows[1]));
+  await page.waitForSelector('.chatEmpty');
+  assert.equal(await input.inputValue(),'','new thread cannot inherit a paused draft');
+  await click('#chatToggle');
+  await page.evaluate(()=>openTab(rows[0]));
+  await page.waitForSelector('#chatHistory article');
+  assert.equal(await input.inputValue(),'临时草稿一');
   await click('#chatLatest');
   assert.equal(await page.evaluate(()=>get('chatScroll').scrollHeight-get('chatScroll').clientHeight-get('chatScroll').scrollTop<2),true);
 

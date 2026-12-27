@@ -8,6 +8,9 @@ function createConversation(){
   const agents={codex:'Codex',claude:'Claude',kimi:'Kimi'};
   const agentOf=t=>t?.Agent;
   const supports=t=>Object.hasOwn(agents,agentOf(t));
+  // Inactive tabs retain no message DOM or polling. Restore transient
+  // input only after the server confirms the very same conversation.
+  const paused=new Map();
   let session=null;
   function valid(s){return !!s&&s===session&&current===s.key&&!!find(s.key)}
   function isolate(){
@@ -27,7 +30,19 @@ function createConversation(){
     document.body.classList.toggle('chatMode',!!session);
   }
   function sync(t){
-    if(session&&(session.key!==current||!t||agentOf(t)!==session.agent))close(false);
+    if(session&&session.key!==current){
+      const s=session;
+      paused.set(s.key,s.resume||{agent:s.agent,binding:s.binding,
+        draft:s.sending?'':input.value,top:nearEnd()?null:scroll.scrollTop});
+      close(false);
+    }
+    if(session&&(!t||agentOf(t)!==session.agent))close(false);
+    if(loaded){
+      for(const [key,s] of paused){
+        if(!layout.open.includes(key)||agentOf(find(key))!==s.agent)paused.delete(key);
+      }
+    }
+    if(t&&!session&&paused.has(current))open(t);
     isolate();
     toggle.hidden=!supports(t)&&!session;
   }
@@ -44,11 +59,12 @@ function createConversation(){
     if(refocus)focus();
   }
   function open(t){
-    if(!supports(t)||current!==id(t))return;
+    if(!supports(t)||current!==id(t)||session?.key===current)return;
     close(false);
     const agent=agentOf(t);
-    const s=session={key:id(t),agent,label:agents[agent],
+    const s=session={key:id(t),agent,label:agents[agent],resume:paused.get(current),
       target:{address:t.Address,created:t.Created},binding:'',revision:'',ready:false,version:0,items:[],painted:false};
+    paused.delete(current);
     toggle.hidden=false;
     header();
     note.textContent='正在确认会话…';
@@ -169,8 +185,20 @@ function createConversation(){
       s.reason=typeof data.reason==='string'&&data.reason?data.reason:
         !data.available?'当前无法显示对话，请到终端查看。':
         !s.ready?'正在回复或等待处理，请到终端继续。':'';
-      if(!unchanged||!s.items.length)paint(s,data);
+      const resume=s.resume;
+      s.resume=null;
+      const same=!!(binding&&data.available&&resume?.binding===binding);
+      if(same&&resume.draft){
+        input.value=resume.draft;
+        form.hidden=false;
+        input.style.height=Math.min(input.scrollHeight,144)+'px';
+      }
       update(s);
+      if(!unchanged||!s.items.length)paint(s,data);
+      if(same&&resume.top!==null){
+        scroll.scrollTop=resume.top;
+        latest.hidden=nearEnd();
+      }
     }catch(e){
       if(!valid(s)||stamp!==s.version)return;
       if(e.status===409){close();warn('终端已变化，请重新打开对话');return}
@@ -217,6 +245,7 @@ function createConversation(){
     if(pageActivity.hidden){clearTimeout(session.timer);session.version++;session.ready=false;update(session)}
     else poll(session);
   });
+  window.addEventListener('pagehide',()=>paused.clear());
   header();
   return {sync,open,close,supports,opened:()=>!!session};
 }
