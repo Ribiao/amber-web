@@ -82,6 +82,25 @@ const shot=async(page,name)=>{
         await wait('.fileLabel[aria-label="文档"]');
         assert.ok(await page.evaluate(()=>document.querySelector('#fileList').scrollWidth<=320));
       }
+      // Same-directory reload must retain pagination and the first visible
+      // file even if another client inserts an earlier filename.
+      const many=Array.from({length:260},(_,i)=>({Name:'fixture-'+i+'.txt',Size:8}));
+      await page.route('**/files?*',r=>r.fulfill({json:{Path:share,Files:many}}));
+      await click('#reloadFiles');
+      await wait('.moreFiles');
+      await click('.moreFiles');
+      const position=()=>page.evaluate(()=>{
+        const list=document.getElementById('fileList'),box=list.getBoundingClientRect();
+        const item=document.elementFromPoint(box.left+box.width/2,box.top+6).closest('.fileEntry');
+        return [list.querySelectorAll('.fileEntry').length,item.dataset.name,Math.round(item.getBoundingClientRect().top-box.top)];
+      });
+      await page.evaluate(()=>{document.getElementById('fileList').scrollTop=7600});
+      const before=await position();
+      assert.equal(before[0],200);
+      many.unshift({Name:'added.txt',Size:4});
+      await click('#reloadFiles');
+      await page.waitForFunction(()=>document.querySelector('.fileEntry')?.dataset.name==='added.txt');
+      assert.deepEqual(await position(),before);
       await click('#closeFiles');
       assert.ok(await page.isHidden('#files'));
       await page.close();

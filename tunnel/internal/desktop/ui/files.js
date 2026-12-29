@@ -99,12 +99,21 @@ window.amberFiles=(()=>{
     const el=node('div','','fileEmpty');el.append(icon('folder'),node('span',text));list.replaceChildren(el);
     return el;
   }
-  async function browse(at){
+  // Retain only a position, never old directory handles or file actions.
+  function listPosition(){
+    if(!directory||list.hidden)return null;
+    const box=list.getBoundingClientRect();
+    const row=document.elementFromPoint(box.left+box.width/2,box.top+6)?.closest('.fileEntry');
+    return {path:directory.Path,query:search.value,top:list.scrollTop,
+      count:list.querySelectorAll('.fileEntry').length,
+      name:row?.dataset.name,offset:row?row.getBoundingClientRect().top-box.top:0};
+  }
+  async function browse(at,position=listPosition()){
     reading?.abort();hidePreview();
     const req=reading=new AbortController();
     const timeout=setTimeout(()=>req.abort('timeout'),20000);
     if(!queue)report();
-    const previous=directory?.Path;
+    const previous=position?.path??directory?.Path;
     locationSpec=at;directory=null;
     crumbs.replaceChildren();set('fileCount','');
     empty('正在读取目录…');sync();
@@ -122,11 +131,11 @@ window.amberFiles=(()=>{
         if(!client.scope&&!folder&&(a.Name===packages||b.Name===packages))return a.Name===packages?-1:1;
         return collate.compare(a.Name,b.Name)*(!client.scope&&folder===packages?-1:1);
       });
-      breadcrumbs();renderFiles();list.scrollTop=0;
+      breadcrumbs();renderFiles(position);
     }catch(e){
       if(reading!==req||!panel.open)return;
       const el=empty(req.signal.aborted?'读取超时，请检查网络':e.message||'读取失败');
-      const retry=btn('重新读取',()=>browse(at),'refresh');retry.append('重试');el.append(retry);
+      const retry=btn('重新读取',()=>browse(at,position),'refresh');retry.append('重试');el.append(retry);
       set('fileCount','读取失败');
     }finally{clearTimeout(timeout);if(reading===req){reading=null;sync()}}
   }
@@ -136,6 +145,7 @@ window.amberFiles=(()=>{
   }
   function entry({Name:name,Size:bytes}){
     const row=node('div','','fileEntry'),actions=node('div','','fileActions');
+    row.dataset.name=name;
     const isDir=bytes<0,ext=name.split('.').pop().toLowerCase();
     const type=isDir?'folder':ext==='apk'?'package':ext==='pdf'?'pdf':
       ['png','jpg','jpeg','gif','webp','avif'].includes(ext)?'image':'file';
@@ -169,8 +179,9 @@ window.amberFiles=(()=>{
     }else actions.append(download(name));
     row.append(label,actions);return row;
   }
-  function renderFiles(){
+  function renderFiles(position){
     if(!directory)return;
+    if(!position||position.path!==directory.Path||position.query!==search.value)position=null;
     const query=search.value.trim().toLocaleLowerCase();
     const matches=directory.Files.filter(item=>(!choice||item.Size<0)&&item.Name.toLocaleLowerCase().includes(query));
     set('fileCount',(query?matches.length+' / ':'')+directory.Files.length+' 项');
@@ -178,15 +189,20 @@ window.amberFiles=(()=>{
     // Large folders and searches should not construct thousands of SVGs.
     list.replaceChildren();
     let offset=0;
-    const more=btn('显示更多文件',appendPage);
+    const more=btn('显示更多文件',()=>appendPage());
     more.className='moreFiles';
-    function appendPage(){
-      const page=matches.slice(offset,offset+100);
+    function appendPage(count=100){
+      const page=matches.slice(offset,offset+count);
       offset+=page.length;
       more.remove();list.append(...page.map(entry));
       if(offset<matches.length){more.textContent='显示更多 · 剩余 '+(matches.length-offset)+' 项';list.append(more)}
     }
-    appendPage();
+    appendPage(Math.max(100,position?.count||0));
+    list.scrollTop=position?.top||0;
+    if(position?.name&&position.top){
+      const row=Array.from(list.children).find(el=>el.dataset.name===position.name);
+      if(row)list.scrollTop+=row.getBoundingClientRect().top-list.getBoundingClientRect().top-position.offset;
+    }
   }
   function hidePreview(){
     viewing?.abort();viewing=null;
@@ -216,13 +232,13 @@ window.amberFiles=(()=>{
   function choose(files,external=false){
     if(choice||queue||!panel.open)return Promise.resolve(null);
     return new Promise(resolve=>{
-      choice={files,external,resolve};
+      choice={files,external,resolve,position:listPosition()};
       search.value='';report();renderFiles();sync();
     });
   }
   function finishChoice(accepted){
     if(!choice)return;
-    const {external,resolve}=choice;
+    const {external,resolve,position}=choice;
     const place=accepted?currentPlace():null;
     choice=null;
     if(external&&panel.open){
@@ -230,7 +246,10 @@ window.amberFiles=(()=>{
       // asynchronous close event can otherwise lose the very next key.
       panel.close();focus();
     }
-    else if(panel.open){renderFiles();sync()}
+    else if(panel.open){
+      if(position&&position.path===directory?.Path)search.value=position.query;
+      sync();renderFiles(position);
+    }
     resolve(place);
   }
   get('confirmUpload').onclick=()=>finishChoice(true);
@@ -328,7 +347,7 @@ window.amberFiles=(()=>{
   get('copyFolder').onclick=()=>copy(directory.Path,get('copyFolder'));
   get('pickDirectory').onclick=()=>folderPicker.open(client.scope?.path||directory?.Path||'~',path=>browse({path}));
   get('reloadFiles').onclick=()=>browse(locationSpec);
-  search.oninput=renderFiles;
+  search.oninput=()=>renderFiles();
   if(fileStart){
     const close=get('closeFiles');
     close.title='进入工作区';close.setAttribute('aria-label',close.title);close.replaceChildren(icon('monitor'));

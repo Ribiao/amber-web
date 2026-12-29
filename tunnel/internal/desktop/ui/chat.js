@@ -35,25 +35,36 @@ function createConversation(){
     isolate();
     document.body.classList.toggle('chatMode',!!session);
   }
+  // Keep the pending acknowledgement with the draft, never with the visible
+  // textarea. No DOM or transcript is retained when switching views.
+  function snapshot(s){
+    if(s.resume)return s.resume;
+    s.edit.draft=input.value;
+    return {agent:s.agent,binding:s.binding,edit:s.edit,top:nearEnd()?null:scroll.scrollTop};
+  }
   function sync(t){
     if(session&&session.key!==current){
       const s=session;
-      paused.set(s.key,s.resume||{agent:s.agent,binding:s.binding,
-        draft:s.sending?'':input.value,top:nearEnd()?null:scroll.scrollTop});
+      if(loaded)paused.set(s.key,{...snapshot(s),auto:true});
       close(false);
     }
     if(session&&(!t||agentOf(t)!==session.agent))close(false);
-    if(loaded){
+    if(!loaded)paused.clear();
+    else{
       for(const [key,s] of paused){
         if(!layout.open.includes(key)||agentOf(find(key))!==s.agent)paused.delete(key);
       }
     }
-    if(t&&!session&&paused.has(current))open(t);
+    if(t&&!session&&paused.get(current)?.auto)open(t);
     isolate();
     toggle.hidden=!supports(t)&&!session;
   }
   function close(refocus=true){
     if(!session)return;
+    if(refocus){
+      const saved=snapshot(session);
+      if(saved.binding)paused.set(session.key,{...saved,auto:false});
+    }
     clearTimeout(session.timer);
     syncChatWatch(null);
     session=null;menu.hidden=true;menu.replaceChildren();
@@ -71,7 +82,7 @@ function createConversation(){
     if(!supports(t)||current!==id(t)||session?.key===current)return;
     close(false);
     const agent=agentOf(t);
-    const s=session={opened:Date.now(),key:id(t),agent,label:agents[agent],resume:paused.get(current),
+    const s=session={opened:Date.now(),key:id(t),agent,label:agents[agent],resume:paused.get(current),edit:{},
       target:{address:t.Address,created:t.Created},binding:'',revision:'',ready:false,version:0,items:[],painted:false};
     paused.delete(current);
     toggle.hidden=false;
@@ -196,46 +207,58 @@ function createConversation(){
   function commands(s,available=s.available){
     const q=input.value.trim().toLowerCase();
     const matches=actions.filter(([cmd,,...agents])=>cmd.startsWith(q)&&(!agents.length||agents.includes(s.agent)));
-    if(input.value||!s.ready||s.sending)s.browsing=false;
+    if(input.value||!s.ready||s.edit.sending)s.browsing=false;
     s.slash=q.startsWith('/')||!!s.browsing;
     shortcuts.hidden=!!input.value;
-    shortcuts.disabled=!s.ready||!!s.sending;
+    shortcuts.disabled=!s.ready||!!s.edit.sending;
     shortcuts.setAttribute('aria-expanded',String(!!s.browsing));
     s.matches=s.slash?matches:[];
-    menu.hidden=!s.slash||!matches.length||!!s.sending||!available;
+    menu.hidden=!s.slash||!matches.length||!!s.edit.sending||!available;
     const query=s.slash?q:null;
     if(s.query!==query){
-      s.query=query;s.choice=0;
+      s.query=query;s.choice=0;s.selected=false;
       menu.replaceChildren();
       if(s.slash)for(const [cmd,label] of matches){
         const b=node('button');b.type='button';
         b.append(node('code',cmd),node('span',label),icon('shell'));
         b.onmousedown=e=>e.preventDefault();
         b.onclick=()=>{
-          if(!valid(s)||s.sending||!s.ready)return;
+          if(!valid(s)||s.edit.sending||!s.ready)return;
           input.value=cmd;update(s);form.requestSubmit();
         };
         menu.append(b);
       }
     }
+    // A bare slash only opens the picker. Never execute an implicit first item.
+    s.command=s.slash&&(s.selected||q.length>1&&matches.length===1)?s.matches[s.choice]?.[0]:null;
     for(const [i,b] of Array.from(menu.children).entries()){
       b.disabled=!s.ready;
-      b.classList.toggle('chosen',!s.browsing&&i===s.choice);
+      b.classList.toggle('chosen',!!s.command&&i===s.choice);
     }
+  }
+  const encoder=new TextEncoder(),maxPromptBytes=16*1024;
+  function promptIssue(text){
+    // Each UTF-16 code unit accounts for at most three UTF-8 bytes.
+    if(text.length>maxPromptBytes||(text.length*3>maxPromptBytes&&encoder.encode(text).length>maxPromptBytes))
+      return '消息超过 16 KiB，请分段发送';
+    if(text.trimStart().startsWith('!'))return '请在终端中执行此命令';
+    if(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/.test(text))return '请移除消息中的控制字符';
+    return '';
   }
   function update(s,available=s.available){
     commands(s,available);
-    submit.disabled=!s.ready||!!s.sending||!input.value.trim()||s.slash&&!s.matches.length;
-    input.readOnly=!!s.sending;
-    note.textContent=s.sending?'正在发送…':s.warning||s.reason||'';
-    if(s.slash&&!s.warning&&s.ready&&!s.sending)note.textContent=s.matches.length?'选择后在当前终端执行':'请在终端中执行此命令';
-    back.textContent=s.warning||s.reason?'去终端':'回到终端';
-    back.hidden=!s.reason&&!s.warning&&!(s.slash&&!s.matches.length);
+    const issue=promptIssue(input.value);
+    submit.disabled=!s.ready||!!s.edit.sending||!input.value.trim()||!!issue||s.slash&&!s.command;
+    input.readOnly=!!s.edit.sending;
+    note.textContent=s.edit.sending?'正在发送…':s.edit.warning||issue||s.reason||'';
+    if(s.slash&&!issue&&!s.edit.warning&&s.ready&&!s.edit.sending)note.textContent=s.matches.length?'选择后在当前终端执行':'请在终端中执行此命令';
+    back.textContent=s.edit.warning||s.reason?'去终端':'回到终端';
+    back.hidden=!s.reason&&!s.edit.warning&&!(s.slash&&!s.matches.length)&&!input.value.trimStart().startsWith('!');
     form.hidden=!available&&!input.value;
   }
   function schedule(s){
     clearTimeout(s.timer);
-    if(!valid(s)||pageActivity.hidden||s.sending)return;
+    if(!valid(s)||pageActivity.hidden||s.edit.sending)return;
     if(s.dirty){
       s.dirty=false;
       s.timer=setTimeout(()=>poll(s),10);
@@ -254,22 +277,25 @@ function createConversation(){
     if(kind!=='chat')s.fastUntil=Date.now()+1200;
     else if(s.watching)s.confirmedSocket=events;
     if(s.loading){s.dirty=true;return}
-    if(!s.sending&&!s.notified&&!pageActivity.hidden){
+    if(!s.edit.sending&&!s.notified&&!pageActivity.hidden){
       s.notified=true;clearTimeout(s.timer);
       s.timer=setTimeout(()=>poll(s),kind==='chat'?10:80);
     }
   }
   async function poll(s){
-    if(!valid(s)||pageActivity.hidden||s.sending)return;
+    if(!valid(s)||pageActivity.hidden||s.edit.sending)return;
     clearTimeout(s.timer);
     s.loading=true;s.notified=false;
     const stamp=++s.version;
     try{
       const data=await api({op:'chat',...s.target,revision:s.revision});
       if(!valid(s)||stamp!==s.version)return;
-      const binding=typeof data.binding==='string'?data.binding:'';
+      const binding=data.available&&typeof data.binding==='string'?data.binding:'';
       if(s.binding&&s.binding!==binding){
-        input.value='';input.style.height='';s.warning='';s.items=[];s.painted=false;
+        // Temporary loss of identification must hide the old draft. A
+        // different confirmed binding must never inherit it.
+        if(!binding)s.resume=snapshot(s);
+        input.value='';input.style.height='';s.edit={};s.items=[];s.painted=false;
         if(s.watching)syncChatWatch(null);
         s.watching=false;
         latest.hidden=true;scroll.scrollTop=0;
@@ -286,10 +312,11 @@ function createConversation(){
         !data.available?'当前无法显示对话，请到终端查看。':
         !s.ready?'正在回复或等待处理，请到终端继续。':'';
       const resume=s.resume;
-      s.resume=null;
+      if(binding)s.resume=null;
       const same=!!(binding&&data.available&&resume?.binding===binding);
-      if(same&&resume.draft){
-        input.value=resume.draft;
+      if(same)s.edit=resume.edit;
+      if(same&&s.edit.draft){
+        input.value=s.edit.draft;
         form.hidden=false;
         input.style.height=Math.min(input.scrollHeight,144)+'px';
       }
@@ -302,39 +329,49 @@ function createConversation(){
       }
     }catch(e){
       if(!valid(s)||stamp!==s.version)return;
-      if(e.status===409){close();warn('终端已变化，请重新打开对话');return}
+      // Older servers also return 409 for temporary HC outages. Let a
+      // fresh terminal list decide whether this generation still exists.
+      if(e.status===409)queueRefresh(40);
       s.ready=false;s.reason='连接中断，将在前台自动重试…';update(s);
     }finally{if(valid(s)&&stamp===s.version){s.loading=false;schedule(s)}}
   }
-  form.onsubmit=async e=>{
-    e.preventDefault();
-    const s=session;
-    if(!valid(s)||!s.ready||s.sending||!input.value.trim())return;
-    commands(s);
-    const text=s.slash?s.matches[s.choice]?.[0]:input.value;
-    if(!text)return;
-    s.version++;s.sending=true;s.warning='';clearTimeout(s.timer);update(s);
+  async function deliver(edit,request,command){
     try{
-      const accepted=await api({op:'chat-send',...s.target,binding:s.binding,revision:s.revision,text});
+      const accepted=await api(request);
       if(accepted!==true)throw Error('未确认送达，请先核对终端');
-      if(!valid(s))return;
-      if(s.slash){close();return}
+      edit.draft='';
+    }catch(e){
+      edit.warning=e.message||'未确认送达，请先核对终端';
+    }finally{
+      edit.sending=false;
+    }
+    const s=session;
+    if(!valid(s)||s.edit!==edit)return;
+    if(!edit.warning){
+      if(command){close(false);focus();return}
       s.fastUntil=Date.now()+2500;
       input.value='';input.style.height='';bottom();
-    }catch(e){
-      if(valid(s))s.warning=e.message||'未确认送达，请先核对终端';
-    }finally{
-      if(valid(s)){
-        s.sending=false;s.ready=false;update(s);
-        poll(s);
-      }
     }
+    s.ready=false;update(s);
+    poll(s);
+  }
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const s=session;
+    if(!valid(s))return;
+    update(s);
+    if(submit.disabled)return;
+    const text=s.slash?s.command:input.value;
+    s.version++;s.loading=false;clearTimeout(s.timer);
+    Object.assign(s.edit,{draft:input.value,sending:true,warning:''});
+    update(s);
+    return deliver(s.edit,{op:'chat-send',...s.target,binding:s.binding,revision:s.revision,text},s.slash);
   };
   // Browsing is transient. Do not insert a slash, send a default action,
   // or open the software keyboard just to inspect available commands.
   shortcuts.onmousedown=e=>e.preventDefault();
   shortcuts.onclick=()=>{
-    if(!session?.ready||session.sending||input.value)return;
+    if(!session?.ready||session.edit.sending||input.value)return;
     session.browsing=!session.browsing;
     update(session);
     if(session.browsing&&!touchMode)menu.querySelector('button')?.focus({preventScroll:true});
@@ -359,15 +396,17 @@ function createConversation(){
     if(!session)return;
     input.style.height='auto';
     input.style.height=Math.min(input.scrollHeight,144)+'px';
-    session.warning='';update(session);
+    session.edit.warning='';update(session);
   };
   input.onkeydown=e=>{
     if(!menu.hidden&&!composingKey(e)){
       const s=session;
       if(e.key==='ArrowUp'||e.key==='ArrowDown'){
         e.preventDefault();
-        s.choice=(s.choice+(e.key==='ArrowUp'?-1:1)+s.matches.length)%s.matches.length;
-        commands(s);menu.children[s.choice]?.scrollIntoView({block:'nearest'});return;
+        const step=e.key==='ArrowUp'?-1:1;
+        s.choice=s.command?(s.choice+step+s.matches.length)%s.matches.length:step<0?s.matches.length-1:0;
+        s.selected=true;
+        update(s);menu.children[s.choice]?.scrollIntoView({block:'nearest'});return;
       }
       if(e.key==='Tab'){
         e.preventDefault();input.value=s.matches[s.choice][0];update(s);return;

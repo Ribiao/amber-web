@@ -30,6 +30,7 @@ async function check(browser,touch){
     t2:{available:true,binding:'kimi-binding',canSend:false,reason:'正在回复…',truncated:false,messages:[]},
     t3:{available:false,binding:'',canSend:false,reason:'当前会话尚未绑定',truncated:false,messages:[]}
   };
+  let readError=0,delaySend=false,releaseSend;
   let reads=0,accept=true,fail=false,hold=false,held,release;
   await page.addInitScript(()=>{
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async v=>{window.copied=v}}});
@@ -50,6 +51,7 @@ async function check(browser,touch){
       if(a.op==='chat'){
         assert.deepEqual(Object.keys(a).sort(),['address','created','op','revision']);
         reads++;
+        if(readError)return route.fulfill({status:readError,body:'无法连接本机 HC'});
         const chat=chats[a.address];
         const json={...chat,revision:chat.revision||chat.binding+'-'+chat.messages.length};
         if(a.revision===json.revision){delete json.messages;delete json.truncated}
@@ -63,6 +65,7 @@ async function check(browser,touch){
         const chat=chats[a.address];
         assert.equal(a.revision,chat.binding+'-'+chat.messages.length);
         sent.push(a);
+        if(delaySend)await new Promise(resolve=>{releaseSend=resolve});
         if(fail)return route.fulfill({status:409,body:'未确认送达，请先在终端核对'});
         if(!accept)return route.fulfill({json:false});
         chats[a.address].messages.push({role:'user',text:a.text});
@@ -305,7 +308,79 @@ async function check(browser,touch){
   await page.waitForFunction(()=>current==='t5#5'&&!get('chatPanel').hidden);
   assert.match(await page.locator('#chatInput').getAttribute('placeholder'),/Codex/);
   await page.waitForFunction(()=>get('chatCompose').hidden===false);
+  // Interrupt a read and switch views. Never show a draft until the
+  // binding has been confirmed again.
+  const resumeChat=async()=>{
+    await page.evaluate(()=>conversation.changed('t5','turn'));
+    await page.clock.fastForward(200);
+  };
+  await input.fill('mode draft');
+  await click('#chatToggle');await click('#chatToggle');
+  await page.waitForFunction(()=>get('chatInput').value==='mode draft');
+  for(const status of [503,409]){
+    readError=status;
+    await resumeChat();
+    await page.waitForFunction(()=>get('chatNote').textContent.includes('重试'));
+    assert.equal(await input.inputValue(),'mode draft');
+    assert.ok(await page.isDisabled('#chatSubmit'));
+    readError=0;
+    await resumeChat();
+    await page.waitForFunction(()=>!get('chatSubmit').disabled);
+  }
+  const identified=chats.t5;
+  chats.t5={available:false,messages:[],reason:'临时未确认'};
+  await resumeChat();
+  await page.waitForFunction(()=>get('chatCompose').hidden);
+  assert.equal(await input.inputValue(),'');
+  chats.t5=identified;
+  await resumeChat();
+  await page.waitForFunction(()=>get('chatInput').value==='mode draft');
+  // Delayed failure on another tab, then a successful acknowledgement
+  // while this tab has already been reopened.
+  for(const failure of [true,false]){
+    const n=sent.length;
+    fail=failure;delaySend=true;releaseSend=null;
+    await click('#chatSubmit');
+    await until(()=>!!releaseSend);
+    await page.evaluate(()=>openTab(rows[1]));
+    await page.waitForFunction(()=>current.startsWith('t2#'));
+    if(failure){
+      const reply=page.waitForResponse(r=>r.status()===409&&r.request().postDataJSON()?.op==='chat-send');
+      releaseSend();await reply;
+    }
+    assert.notEqual(await input.inputValue(),'mode draft');
+    await page.evaluate(()=>openTab(rows.at(-1)));
+    await page.waitForFunction(()=>!get('chatCompose').hidden);
+    if(failure){
+      await page.waitForFunction(()=>get('chatNote').textContent.includes('未确认'));
+      assert.equal(await input.inputValue(),'mode draft');
+    }else{
+      assert.ok(await page.isDisabled('#chatSubmit'));
+      releaseSend();
+      await page.waitForFunction(()=>!get('chatInput').value&&!get('chatInput').readOnly);
+    }
+    assert.equal(sent.length,n+1);
+    delaySend=false;
+  }
+  await page.waitForFunction(()=>!get('chatShortcuts').disabled);
   const sentBeforeMenu=sent.length;
+  await input.fill('中'.repeat(5461)+'a');
+  assert.equal(await page.isDisabled('#chatSubmit'),false);
+  await input.fill('中'.repeat(5462));
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  assert.match(await page.textContent('#chatNote'),/16 KiB/);
+  await input.fill('!echo');
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  assert.equal(await page.isVisible('#chatReturn'),true);
+  await input.fill('/');
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  await input.press(touch?'Control+Enter':'Enter');
+  await page.evaluate(()=>get('chatCompose').requestSubmit());
+  assert.equal(sent.length,sentBeforeMenu);
+  await input.press('ArrowDown');
+  assert.equal(await page.isDisabled('#chatSubmit'),false);
+  assert.equal(sent.length,sentBeforeMenu);
+  await input.fill('');
   await click('#chatShortcuts');
   await page.waitForSelector('#chatCommands button');
   assert.equal(await input.inputValue(),'','browsing commands must not change the draft');

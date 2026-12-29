@@ -4,12 +4,36 @@ function workspaceCatalog(saved){
   // rollback. Never infer a write from a redraw, a reload or a local save.
   let shared=null,problem='',writing=false;
   const dirs=new Map(Object.entries(saved.folders||{}).filter(([,p])=>typeof p==='string'&&p));
-  const store=()=>{saved.folders=Object.fromEntries(dirs)};
+  // Associate local paths with shared identities. An offline browser can
+  // miss multiple renames, including reuse of the old name.
+  function store(){
+    saved.folders=Object.fromEntries(dirs);
+    if(shared?.ids)saved.folderIds=Object.fromEntries(
+      [...dirs.keys()].filter(name=>Object.hasOwn(shared.ids,name)).map(name=>[name,shared.ids[name]]));
+  }
+  function reconcileFolders(value){
+    const names=new Map(Object.entries(value.ids).map(([name,key])=>[key,name]));
+    const old=new Map(Object.entries(saved.folderIds||{}));
+    const next=new Map();
+    for(const [name,path] of dirs){
+      if(!old.has(name))next.set(name,path);
+    }
+    for(const [name,key] of old){
+      const renamed=names.get(key);
+      if(renamed&&dirs.has(name))next.set(renamed,dirs.get(name));
+    }
+    dirs.clear();
+    for(const [name,path] of next)dirs.set(name,path);
+    const before=JSON.stringify(saved.folderIds||{});
+    store();
+    if(before!==JSON.stringify(saved.folderIds))persist();
+  }
   function receive(value,error=''){
     if(error){if(!problem)warn(error);problem=error;return true}
     if(!value)return false;
     const changed=!!problem||!shared||shared.version!==value.version;
     problem='';shared=value;
+    if(changed&&value.ids&&dirs.size)reconcileFolders(value);
     return changed;
   }
   async function edit(change,version=shared?.version){
@@ -99,9 +123,17 @@ function pathField(title,value,placeholder,onPick){
   row.append(input,browse);fields.append(label,row);
   return input;
 }
-function startDirectory(name){
-  // Old workspaces with no explicit path keep their previous default.
-  return spaces.directory(name)||(name==='默认'?'':rows.find(t=>group(t)===name)?.Folder||'');
+// Use the launch directory for both file operations and new terminals.
+// A foreground shell can change cwd without moving the workspace.
+function startDirectory(name,who=current){
+  const bound=spaces.directory(name);
+  if(bound)return bound;
+  const start=t=>t.StartFolder||t.Folder||'';
+  const selected=find(who);
+  if(selected&&group(selected)===name)return start(selected);
+  if(name==='默认'&&workspace()!==name)return '';
+  const dirs=new Set(rows.filter(t=>group(t)===name).map(start).filter(Boolean));
+  return dirs.size===1?[...dirs][0]:'';
 }
 function newTab(space='默认',split=null){
   if(!loaded)return;
@@ -136,7 +168,7 @@ function newTab(space='默认',split=null){
   };
   program.onchange();
   if(split)workspace.disabled=true;
-  const folder=pathField('起始目录',split&&find(split.key)?.Folder||startDirectory(space),'留空使用默认目录');
+  const folder=pathField('起始目录',startDirectory(space,split?.key),'留空使用默认目录');
   workspace.onchange=()=>{folder.value=startDirectory(workspace.value);folder.removeAttribute('title')};
 }
 function editGroup(old,moveKey){
@@ -188,17 +220,7 @@ function removeWorkspace(name,version){
 // an arbitrary terminal from a different project.
 function fileContext(who=current){
   const t=find(who),name=t?group(t):workspace();
-  let path=spaces.directory(name);
-  const start=record=>record.StartFolder||record.Folder||'';
-  if(!path&&t)path=start(t);
-  if(!path&&!t){
-    // The old browser layout remains available for an explicit import or
-  // rollback. Never infer a write from a redraw, a reload or a local save.
-  let shared=null,problem='',writing=false;
-  const dirs=new Set(rows.filter(row=>group(row)===name).map(start).filter(Boolean));
-    if(dirs.size===1)path=[...dirs][0];
-  }
-  return {name,path};
+  return {name,path:startDirectory(name,who)};
 }
 function sameFileContext(who,context){
   if(!find(who))return false;

@@ -14,6 +14,8 @@ import (
 // this process. The launch argv and status must agree for direct input.
 type chatSnapshot struct{ terminal terminal }
 
+var errChatTargetChanged = errors.New("终端已变化，请重新打开对话")
+
 func lookupChat(c *hc.Client, a action) (chatSnapshot, error) {
 	rows, err := list(c)
 	if err != nil {
@@ -24,7 +26,7 @@ func lookupChat(c *hc.Client, a action) (chatSnapshot, error) {
 			return chatSnapshot{t}, nil
 		}
 	}
-	return chatSnapshot{}, errors.New("终端已变化，请重新打开对话")
+	return chatSnapshot{}, errChatTargetChanged
 }
 
 func (s chatSnapshot) view(previous string, sendOnly bool) conversation.View {

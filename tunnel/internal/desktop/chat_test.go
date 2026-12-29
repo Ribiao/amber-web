@@ -12,6 +12,10 @@ import (
 )
 
 func TestChatGuards(t *testing.T) {
+	limit := strings.Repeat("界", 5461) + "a"
+	if !validPrompt(limit) || validPrompt(limit+"b") {
+		t.Fatal("prompt limit must be 16 KiB of UTF-8")
+	}
 	for _, s := range []string{"", "\r", " \n /new", "!echo", "test\x1b[200~", "x\x00", "test\n\r", strings.Repeat("a", 16385)} {
 		if validPrompt(s) {
 			t.Fatal("accepted command, empty or unsafe input")
@@ -62,11 +66,13 @@ func TestChatAPITargetAndPrivacy(t *testing.T) {
 	}
 	s := server{bin: bin}
 	defer s.control.release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	req := func(op string, created int, binding string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(action{Op: op, Address: "t7", Created: int64(created), Binding: binding, Revision: binding, Text: "demo"})
 		r := httptest.NewRequest("POST", "http://localhost/api", bytes.NewReader(body))
 		w := httptest.NewRecorder()
-		s.api(w, r)
+		s.api(w, r.WithContext(ctx))
 		return w
 	}
 	if w := req("chat", 101, ""); w.Code != 200 || strings.Contains(w.Body.String(), "SECRET") || !strings.Contains(w.Body.String(), `"available":false`) {
@@ -83,6 +89,10 @@ func TestChatAPITargetAndPrivacy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "send")); !os.IsNotExist(err) {
 		t.Fatal("unexpected send")
+	}
+	cancel()
+	if w := req("chat", 101, ""); w.Code != 503 {
+		t.Fatal("interrupted lookup must be retryable", w.Code)
 	}
 }
 
