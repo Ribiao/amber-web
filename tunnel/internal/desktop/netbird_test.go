@@ -51,7 +51,12 @@ func TestNetBirdBoundary(t *testing.T) {
 		if w.Code != tc.want {
 			t.Fatal(tc.path, tc.host, tc.origin, w.Code)
 		}
-		if !strings.Contains(w.Header().Get("Content-Security-Policy"), "ws://"+s.host+";") {
+		policy := w.Header().Get("Content-Security-Policy")
+		if tc.path == "/api" {
+			if policy != "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" {
+				t.Fatal("unexpected API permissions", policy)
+			}
+		} else if !strings.Contains(policy, "ws://"+s.host+";") {
 			t.Fatal("unexpected socket address")
 		}
 	}

@@ -271,6 +271,7 @@ window.amberTerminal = {
   engine:owner.engine || WebAssembly.compileStreaming(fetch('ghostty-vt.wasm'+new URL(document.currentScript.src).search)),
   pictures:owner.pictures,
   active:owner.active,
+  covered:owner.covered,
   wheelSpeed:()=>owner.tools?.()?.wheelSpeed?.()??1,
   touchScroll:()=>owner.tools?.()?.touchScroll?.(),
   afterPreview:()=>owner.focus?.(),

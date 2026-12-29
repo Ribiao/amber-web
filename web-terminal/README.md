@@ -114,7 +114,9 @@ export NODE_PATH="$PWD/web-terminal/node_modules"
 - `node web-terminal/panes-check.cjs` 用真实渲染器和模拟会话验证分屏、拖拽、焦点与输入法、最大化、后台暂停、单个连接恢复、手机选择和宽度切换。
 - macOS 可用 `AMBER_ROUNDS=5 node web-terminal/panes-bench.cjs "/path/to/Amber Web.app/Contents/MacOS/AmberWeb"`，需要本机的 hc、Python 3 和 Playwright。使用临时 HOME、独立 HC 会话和四个伪终端，在相同程序中交替测试全速与分级调度。核对每路输出字节及画布像素，再记录绘制次数、解析和绘制总耗时，以及三路输出下的按键回显。此测试使用本机回环网络，计时截止于画布绘制。
 - 在 tunnel 目录执行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestWorkspacePickerBrowser$' -v ./internal/desktop`，使用临时目录和模拟 HC 验证目录选择、创建、绑定、工作区改名与移除。
-- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比 Worker 增量绘制和同步引擎逐字完整重绘。
+- `node web-terminal/surface-loading-check.cjs` 延迟返回终端脚本，核对请求发现、执行顺序、Worker 版本和加载失败提示。
+- `node web-terminal/chat-check.cjs` 用合成会话验证桌面和触屏对话、遮挡期间的流控、滚动列表节点复用、阅读位置及重复消息回退。
+- `node web-terminal/pixel-check.cjs` 在三种设备像素倍率、两种画布读取设置和 10 至 18 号字下，逐像素对比 Worker 增量绘制和同步引擎逐字完整重绘，覆盖从对话切回终端的第一帧。
 - `node web-terminal/batch-bench.cjs --scroll --plain "旧版.app" "dist/web/Amber Web.app"` 在相同历史输出上派发 120 次滚轮事件，检查每次滚动位置并分别统计事件处理、绘制及包含等待下一帧的总耗时。
 - 在 tunnel 目录运行 `AMBER_BROWSER_TEST=1 go test -count=1 -run '^TestFileBrowser$' -v ./internal/desktop`，验证文件和终端交互。
 - 在 tunnel 目录执行 `go test -count=1 -run '^TestOutput' ./internal/desktop` 检查协商、跨块历史、短更新、退避、流控及旧版兼容。

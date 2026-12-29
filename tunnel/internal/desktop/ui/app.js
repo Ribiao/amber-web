@@ -1235,7 +1235,7 @@ function attachPane(slot,retries=0){
     slot,frame,warn,touchMode,
     shortcut(e){if(visible()){deck.escape(e);if(active===view)shortcut(e)}},
     select(){if(visible()&&current!==k)openTab(find(k))},
-    foreground:()=>active===view,inputSerial:0,pictures:pictureCache(k),output,engine,
+    foreground:()=>active===view,covered:conversation.opened,inputSerial:0,pictures:pictureCache(k),output,engine,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
     copyText:(text,_hit,grid)=>{if(active===view&&visible())openTerminalCopy(text,grid)},

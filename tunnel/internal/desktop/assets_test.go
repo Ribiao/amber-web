@@ -90,11 +90,13 @@ func TestStaticRelease(t *testing.T) {
 	for _, url := range []string{"/ghostty-web.js", "/vt-worker.js", "/vt-client.js", "/surface", "/screen.js", "/app.css", "/terminal-stream.js", "/terminal-batch.js", "/zstd.wasm", "/ghostty-vt.wasm"} {
 		url += "?" + key
 		plain := get("GET", url, "gzip;q=0, br")
+		policy := plain.Header().Get("Content-Security-Policy")
 		if strings.HasPrefix(url, "/vt-worker.js?") {
-			policy := plain.Header().Get("Content-Security-Policy")
 			if !strings.Contains(policy, "connect-src 'none'") || !strings.Contains(policy, "worker-src 'none'") {
 				t.Fatal("worker network permissions", policy)
 			}
+		} else if !strings.HasPrefix(url, "/surface?") && policy != "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" {
+			t.Fatal("unexpected asset permissions", url, policy)
 		}
 		if strings.Contains(url, ".wasm?") && plain.Header().Get("Content-Type") != "application/wasm" {
 			t.Fatal("invalid WASM MIME", url)

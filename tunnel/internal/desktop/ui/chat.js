@@ -62,6 +62,7 @@ function createConversation(){
     note.textContent='';back.hidden=true;
     scroll.scrollTop=0;
     header();
+    eachView(v=>v.frame.contentWindow?.revealTerminal?.());
     if(refocus)focus();
   }
   function open(t){
@@ -126,26 +127,55 @@ function createConversation(){
   }
   function bottom(){scroll.scrollTop=scroll.scrollHeight;latest.hidden=true}
   function nearEnd(){return scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<52}
+  const limitNote=()=>node('div','仅显示最近的消息，更早的内容请在终端查看','chatLimit');
+  const sameMessage=(a,b)=>a.role===b.role&&a.text===b.text;
+  // The server sends a bounded tail. Reuse a suffix only if its start
+  // is unambiguous and every surviving message still matches, in order.
+  function droppedPrefix(old,items){
+    if(!items.length)return 0;
+    const start=old.findIndex(m=>sameMessage(m,items[0]));
+    if(start<=0||old.length-start>=items.length)return 0;
+    for(let i=start;i<old.length;i++){
+      if(i>start&&sameMessage(old[i],items[0]))return 0;
+      if(!sameMessage(old[i],items[i-start]))return 0;
+    }
+    return start;
+  }
   function paint(s,data){
     const follow=!s.painted||nearEnd(),oldTop=scroll.scrollTop;
     const items=(Array.isArray(data.messages)?data.messages:[]).filter(m=>
       (m?.role==='user'||m?.role==='assistant')&&typeof m.text==='string');
     const available=!!data.available,limited=!!data.truncated;
     const emptyReady=!!(available&&data.canSend&&data.binding);
-    const old=s.items,append=s.painted&&s.available===available&&s.limited===limited&&
-      old.length>0&&old.length<items.length&&old.every((m,i)=>items[i].role===m.role&&items[i].text===m.text);
-    const unchanged=s.painted&&s.available===available&&s.limited===limited&&old.length===items.length&&
-      old.every((m,i)=>items[i].role===m.role&&items[i].text===m.text)&&
+    const old=s.items,compatible=s.painted&&s.available===available;
+    const prefix=compatible&&old.length<=items.length&&old.every((m,i)=>sameMessage(m,items[i]));
+    const unchanged=prefix&&s.limited===limited&&old.length===items.length&&
       (!!items.length||s.emptyReason===(data.reason||'')&&s.emptyReady===emptyReady);
     if(unchanged)return;
+    const drop=compatible&&available&&limited&&!prefix?droppedPrefix(old,items):0;
+    const append=prefix&&s.limited===limited&&old.length>0;
+    const addLimit=limited&&!s.limited;
     s.items=items;s.limited=limited;s.available=available;s.emptyReason=data.reason||'';s.emptyReady=emptyReady;s.painted=true;
-    if(append){
-      for(const m of items.slice(old.length))history.append(message(m,s));
-      if(follow)bottom();else latest.hidden=nearEnd();
+    if(append||drop){
+      const anchor=drop&&!follow?history.children[drop+(addLimit?0:1)]:null;
+      const before=anchor?.offsetTop;
+      if(drop){
+        if(addLimit)history.prepend(limitNote());
+        for(let i=0;i<drop;i++)history.children[1].remove();
+      }
+      // Share the same strings as the retained rows' copy handlers.
+      const kept=old.length-drop;
+      for(let i=0;i<kept;i++)items[i]=old[i+drop];
+      for(let i=kept;i<items.length;i++)history.append(message(items[i],s));
+      if(follow)bottom();
+      else{
+        if(anchor)scroll.scrollTop=oldTop+anchor.offsetTop-before;
+        latest.hidden=nearEnd();
+      }
       return;
     }
     const nodes=[];
-    if(limited)nodes.push(node('div','仅显示最近的消息，更早的内容请在终端查看','chatLimit'));
+    if(limited)nodes.push(limitNote());
     if(!items.length){
       const empty=node('div','','chatEmpty');
       empty.append(compactTabIcon({Agent:s.agent}),node('strong',s.label),

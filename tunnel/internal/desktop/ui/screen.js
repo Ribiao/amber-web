@@ -1122,6 +1122,10 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     let cursorVisible = true;
     let paint = null, writing = false, positionIME;
     let parked = false, missedPaint = false;
+    // Chat covers every pane. Continue consuming the stream (including
+    // credit, terminal replies and resizes), but leave dirty rows pending.
+    const covered = () => window.amberTerminal.covered?.();
+    window.revealTerminal = () => { if (missedPaint) invalidate(); };
     // DEC synchronized updates may span many HC packets and animation
     // frames. Ghostty parses the mode, so split escapes and text that merely
     // looks like an escape need no second parser. Only hold presentation:
@@ -1270,7 +1274,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     }
     function drawFrame() {
       if (stopped) return;
-      if (parked || document.hidden) { paint = null; missedPaint = true; return; }
+      if (parked || document.hidden || covered()) { paint = null; missedPaint = true; return; }
       // Keep the paint token set while receive() drains a short tail.
       if (window.amberTerminal.beforePaint?.() === false) {
         paintDeferred = true;
@@ -1283,12 +1287,12 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       clearLinkHint?.();
       if (scrollOnly !== true) paintedOffset = 0;
       if (!onDemand || stopped || paint !== null) return;
-      if (parked || document.hidden) { missedPaint = true; return; }
+      if (parked || document.hidden || covered()) { missedPaint = true; return; }
       missedPaint = false;
       paint = requestAnimationFrame(drawFrame);
     }
     function drawEcho(firstReply, trailing = false) {
-      if (paint === null || stopped || document.hidden || window.amberTerminal.active?.() === false ||
+      if (paint === null || stopped || document.hidden || covered() || window.amberTerminal.active?.() === false ||
           term.getViewportY() > 0) return;
       // Several replies to one key may land together. Whichever runs
       // first (the frame or the short trailing timer) cancels the other.
