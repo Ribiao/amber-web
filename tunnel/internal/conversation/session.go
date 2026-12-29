@@ -43,6 +43,7 @@ type View struct {
 // FilePath returns the server-local verified transcript path when available.
 // It is never serialized to JSON or exposed to browser clients.
 func (v View) FilePath() string { return v.filePath }
+
 type source struct {
 	id, file string
 	ready    bool
