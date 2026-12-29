@@ -19,7 +19,7 @@
 #fileList,#filePreview{overflow:auto;flex:1;min-height:0;overscroll-behavior:contain;scrollbar-gutter:stable}
 #fileList{padding:4px 10px 10px}
 #files.dragging #fileList{outline:2px dashed var(--amber);outline-offset:-6px;background:var(--hover)}
-.fileEntry{gap:14px;min-height:50px;padding:0 6px 0 10px;border-bottom:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 50px}
+.fileEntry{gap:14px;min-height:50px;padding:0 6px 0 10px;border-bottom:1px solid var(--line);content-visibility:auto;contain-intrinsic-size:auto 0px}
 .fileEntry:last-child{border-bottom:0}
 .fileEntry:hover{background:var(--hover);border-radius:8px}
 .fileLabel{gap:12px;flex:1;min-width:0;padding:6px 0;justify-content:flex-start;color:inherit;text-decoration:none;text-align:left}

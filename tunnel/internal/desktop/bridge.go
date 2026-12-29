@@ -283,8 +283,8 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 	} else {
 		result, err = s.request(r.Context(), a)
 	}
-	if err != nil && req.Op == "list" {
-		// List failures mean HC is temporarily unavailable. Conflicts on
+	if err != nil && (req.Op == "list" || req.Op == "chat" && !errors.Is(err, errChatTargetChanged)) {
+		// Failed reads can retry unless the terminal generation changed. Conflicts on
 		// mutations use 409 and are never blindly replayed.
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return

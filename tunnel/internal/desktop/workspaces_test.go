@@ -91,6 +91,37 @@ func TestWorkspaceEditsAndRestart(t *testing.T) {
 	}
 }
 
+func TestWorkspaceIdentityMigration(t *testing.T) {
+	w := workspaceFixture(t)
+	legacy := []byte(`{"version":4,"names":["Alpha"],"members":{}}`)
+	if err := os.WriteFile(w.file, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := w.snapshot(nil, nil)
+	if err != nil || s.IDs["Alpha"] == "" {
+		t.Fatal(s, err)
+	}
+	original := s.IDs["Alpha"]
+	if data, err := os.ReadFile(w.file); err != nil || !bytes.Equal(data, legacy) {
+		t.Fatal("reading a legacy file must not rewrite it")
+	}
+	w = &Workspaces{file: w.file, changed: make(chan struct{})}
+	for _, edit := range []workspaceEdit{
+		{Kind: "rename", Old: "Alpha", Name: "Beta"},
+		{Kind: "create", Name: "Alpha"},
+	} {
+		version := s.Version
+		edit.Version = &version
+		s, err = w.snapshot(nil, &edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.IDs["Beta"] != original || s.IDs["Alpha"] == original || s.IDs["Alpha"] == "" {
+		t.Fatal("rename or name reuse reassigned the original ID")
+	}
+}
+
 func TestWorkspaceConcurrentEdits(t *testing.T) {
 	w := workspaceFixture(t)
 	_, tabs, _ := paneFixture(t)

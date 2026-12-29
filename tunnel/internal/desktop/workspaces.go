@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -18,7 +19,7 @@ import (
 )
 
 // Shared by all authenticated and trusted listeners of a single installation.
-// The only keys here are HC generations. Never serialize a terminal or browser
+// Workspace IDs survive renames. Never serialize a terminal or browser
 // layout into this file: both can contain private content and host paths.
 type Workspaces struct {
 	mu      sync.Mutex
@@ -31,6 +32,7 @@ type workspaceState struct {
 	Machine string            `json:"machine"`
 	Names   []string          `json:"names"`
 	Members map[string]string `json:"members"`
+	IDs     map[string]string `json:"ids"`
 }
 type workspaceEdit struct {
 	Version              *uint64
@@ -70,10 +72,21 @@ func (s workspaceState) valid() bool {
 	if s.Names == nil || s.Members == nil || len(s.Names) > 256 || (s.Machine != "" && !validLabel(s.Machine)) {
 		return false
 	}
+	if s.IDs != nil && len(s.IDs) != len(s.Names) {
+		return false
+	}
+	ids := map[string]bool{}
 	seen := map[string]bool{defaultGroup: true}
 	for _, name := range s.Names {
 		if !validLabel(name) || seen[name] {
 			return false
+		}
+		if s.IDs != nil {
+			id := s.IDs[name]
+			if !validLabel(id) || ids[id] {
+				return false
+			}
+			ids[id] = true
 		}
 		seen[name] = true
 	}
@@ -90,7 +103,7 @@ func (w *Workspaces) load() error {
 	}
 	info, err := os.Lstat(w.file)
 	if os.IsNotExist(err) {
-		w.current = &workspaceState{Names: []string{}, Members: map[string]string{}}
+		w.current = &workspaceState{Names: []string{}, Members: map[string]string{}, IDs: map[string]string{}}
 		return nil
 	}
 	bad := errors.New("无法读取工作区分组，原文件已保留")
@@ -106,6 +119,15 @@ func (w *Workspaces) load() error {
 	var state workspaceState
 	if err != nil || len(data) > maxWorkspaceBytes || json.Unmarshal(data, &state) != nil || !state.valid() {
 		return bad
+	}
+	// Legacy files can be opened by multiple listeners before the next edit.
+	// Derive consistent IDs without writing anything during a read.
+	if state.IDs == nil {
+		state.IDs = make(map[string]string, len(state.Names))
+		for _, name := range state.Names {
+			sum := sha256.Sum256([]byte(name))
+			state.IDs[name] = fmt.Sprintf("legacy-%x", sum[:16])
+		}
 	}
 	w.current = &state
 	return nil
@@ -142,6 +164,7 @@ func (w *Workspaces) snapshot(tabs []tab, e *workspaceEdit) (workspaceState, err
 	s := *w.current
 	s.Names = slices.Clone(s.Names)
 	s.Members = maps.Clone(s.Members)
+	s.IDs = maps.Clone(s.IDs)
 	live, base := map[string]bool{}, map[string]bool{defaultGroup: true}
 	for _, t := range tabs {
 		live[t.Address+"#"+strconv.FormatInt(t.Created, 10)] = true
@@ -170,6 +193,7 @@ func (w *Workspaces) snapshot(tabs []tab, e *workspaceEdit) (workspaceState, err
 			return zero, errors.New("工作区名称已存在")
 		}
 		s.Names = append(s.Names, e.Name)
+		s.IDs[e.Name] = rand.Text()
 		if e.Key != "" {
 			if !live[e.Key] {
 				return zero, invalid
@@ -193,9 +217,11 @@ func (w *Workspaces) snapshot(tabs []tab, e *workspaceEdit) (workspaceState, err
 			}
 			name = e.Name
 			s.Names[i] = name
+			s.IDs[name] = s.IDs[e.Old]
 		} else {
 			s.Names = slices.Delete(s.Names, i, i+1)
 		}
+		delete(s.IDs, e.Old)
 		for k, v := range s.Members {
 			if v == e.Old {
 				s.Members[k] = name
@@ -208,6 +234,7 @@ func (w *Workspaces) snapshot(tabs []tab, e *workspaceEdit) (workspaceState, err
 		for _, n := range e.Names {
 			if !exists(n) {
 				s.Names = append(s.Names, n)
+				s.IDs[n] = rand.Text()
 			}
 		}
 		for k, v := range e.Members {
