@@ -5,6 +5,7 @@ package conversation
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +16,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -29,11 +32,17 @@ type View struct {
 	Available bool      `json:"available"`
 	Binding   string    `json:"binding,omitempty"`
 	Revision  string    `json:"revision,omitempty"`
+	Unchanged bool      `json:"unchanged,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	Messages  []Message `json:"messages,omitempty"`
 	Truncated bool      `json:"truncated,omitempty"`
 	CanSend   bool      `json:"canSend"`
+	filePath  string
 }
+
+// FilePath returns the server-local verified transcript path when available.
+// It is never serialized to JSON or exposed to browser clients.
+func (v View) FilePath() string { return v.filePath }
 type source struct {
 	id, file string
 	ready    bool
@@ -187,8 +196,19 @@ func (t Target) Read(previous string, sendOnly bool) View {
 		return unavailable("会话记录暂不可用。")
 	}
 	binding := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%s/%s", t.Address, t.Created, t.PID, t.Agent, s.id))))
-	v := View{Available: true, Binding: binding, CanSend: s.ready, Revision: fmt.Sprintf("%s-%x-%x", binding, st.Size(), st.ModTime().UnixNano())}
+	completeEnd, anchor := completeTailAnchor(f, st.Size())
+	v := View{
+		Available: true,
+		Binding:   binding,
+		CanSend:   s.ready,
+		Revision:  fmt.Sprintf("%s-%x-%x-%x-%x", binding, st.Size(), st.ModTime().UnixNano(), completeEnd, anchor),
+		filePath:  filepath.Join(root.Name(), filepath.FromSlash(s.file)),
+	}
 	if sendOnly || previous == v.Revision {
+		return v
+	}
+	if tailHasNoVisible(f, st.Size(), completeEnd, previous, binding, t.Agent, s.id) {
+		v.Unchanged = true
 		return v
 	}
 	v.Messages, v.Truncated, err = readMessages(f, st.Size(), t.Agent, s.id)
@@ -205,13 +225,117 @@ func (t Target) Read(previous string, sendOnly bool) View {
 // independent bounds on bytes read, visible text and rendered messages.
 const window = 2 << 20
 
+var readBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, window)
+		return &b
+	},
+}
+
+// completeTailAnchor locates the end of the last complete newline-terminated
+// record (up to 4 KiB back from size) and hashes the 64 bytes ending there.
+// Used solely for stateless append verification; any ambiguity returns 0.
+func completeTailAnchor(f io.ReaderAt, size int64) (int64, uint64) {
+	if size <= 0 {
+		return 0, 0
+	}
+	probe := min(size, int64(4096))
+	var buf [4096]byte
+	if _, err := f.ReadAt(buf[:probe], size-probe); err != nil {
+		return 0, 0
+	}
+	idx := bytes.LastIndexByte(buf[:probe], '\n')
+	if idx < 0 {
+		return 0, 0
+	}
+	completeEnd := size - probe + int64(idx) + 1
+	anchorLen := min(completeEnd, int64(64))
+	var anchorBuf [64]byte
+	if _, err := f.ReadAt(anchorBuf[:anchorLen], completeEnd-anchorLen); err != nil {
+		return 0, 0
+	}
+	sum := sha256.Sum256(anchorBuf[:anchorLen])
+	return completeEnd, binary.LittleEndian.Uint64(sum[:8])
+}
+
+// tailHasNoVisible proves without server-side state that the file grew
+// monotonically from previous completeEnd (verified by its 64-byte anchor)
+// and that the appended complete records contain zero displayable messages.
+func tailHasNoVisible(f io.ReaderAt, size, completeEnd int64, previous, binding, agent, id string) bool {
+	rest, ok := strings.CutPrefix(previous, binding+"-")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, "-")
+	if len(parts) != 4 {
+		return false
+	}
+	prevEnd, err1 := strconv.ParseInt(parts[2], 16, 64)
+	prevAnchor, err2 := strconv.ParseUint(parts[3], 16, 64)
+	if err1 != nil || err2 != nil || prevEnd <= 0 || prevEnd > completeEnd || completeEnd > size {
+		return false
+	}
+	delta := completeEnd - prevEnd
+	if delta > window {
+		return false
+	}
+	anchorLen := min(prevEnd, int64(64))
+	var anchorBuf [64]byte
+	if _, err := f.ReadAt(anchorBuf[:anchorLen], prevEnd-anchorLen); err != nil {
+		return false
+	}
+	if anchorBuf[anchorLen-1] != '\n' {
+		return false
+	}
+	sum := sha256.Sum256(anchorBuf[:anchorLen])
+	if binary.LittleEndian.Uint64(sum[:8]) != prevAnchor {
+		return false
+	}
+	if delta == 0 {
+		// Only an incomplete trailing line was appended; visible tail is unchanged.
+		return true
+	}
+	var tail []byte
+	var pooled *[]byte
+	if delta <= 4096 {
+		var stack [4096]byte
+		tail = stack[:delta]
+	} else {
+		pooled = readBufPool.Get().(*[]byte)
+		defer readBufPool.Put(pooled)
+		tail = (*pooled)[:delta]
+	}
+	if _, err := f.ReadAt(tail, prevEnd); err != nil {
+		return false
+	}
+	for len(tail) > 0 {
+		i := bytes.IndexByte(tail, '\n')
+		if i < 0 {
+			return false
+		}
+		if parse(agent, id, tail[:i]).Text != "" {
+			return false
+		}
+		tail = tail[i+1:]
+	}
+	return true
+}
+
 func readMessages(f io.ReaderAt, size int64, agent, id string) ([]Message, bool, error) {
 	return readPart(f, size, agent, id, window, 0)
 }
 
-func readPart(f io.ReaderAt, size int64, agent, id string, window, exclusive int64) ([]Message, bool, error) {
-	start := max(int64(0), size-window)
-	buf := make([]byte, size-start)
+func readPart(f io.ReaderAt, size int64, agent, id string, limit, exclusive int64) ([]Message, bool, error) {
+	start := max(int64(0), size-limit)
+	n := size - start
+	var buf []byte
+	if n <= window {
+		pooled := readBufPool.Get().(*[]byte)
+		defer readBufPool.Put(pooled)
+		buf = (*pooled)[:n]
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := f.ReadAt(buf, start); err != nil {
 		return nil, false, err
 	}

@@ -61,9 +61,9 @@ func (s *server) workspaceDirectories(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	status := http.StatusOK
 	if req.Op == "create" {
-		w.WriteHeader(http.StatusCreated)
+		status = http.StatusCreated
 	}
-	json.NewEncoder(w).Encode(result)
+	writeJSON(w, r, status, result)
 }

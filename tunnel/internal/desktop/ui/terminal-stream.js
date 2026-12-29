@@ -15,6 +15,29 @@ function terminalProgram(file){
   return ()=>pending??=compile().catch(()=>{pending=null;return null});
 }
 window.amberVt=terminalProgram('ghostty-vt.wasm');
+// Share one main-thread WASM instance solely for KeyEncoder across all panes
+// in this workspace (each terminal still gets its own isolated Worker VT).
+window.amberKeyInstance=(()=>{
+  let pending;
+  return ()=>pending??=window.amberVt().then(mod=>{
+    if(!mod){pending=null;return null}
+    return WebAssembly.instantiate(mod,{env:{log(){}}});
+  }).catch(()=>{pending=null;return null});
+})();
+// Warm the worker bundle and /surface-core.js in the HTTP cache in parallel
+// with /surface HTML + WASM so neither waits on a serial round-trip.
+window.amberPrefetchWorker=(()=>{
+  const s=new URL(document.currentScript.src);
+  const bundled=s.pathname.endsWith('/core.js');
+  const urls=['/'+(bundled?'vt-worker-bundle.js':'vt-worker.js')+s.search];
+  if(bundled)urls.push('/surface-core.js'+s.search);
+  let started=false;
+  return ()=>{
+    if(started)return;
+    started=true;
+    for(const url of urls)fetch(url,{credentials:'same-origin'}).catch(()=>{started=false});
+  };
+})();
 
 // Only the compiled module is shared. Each attachment gets a fresh,
 // size-limited decoder. HC input, replies, credit and files stay unchanged.

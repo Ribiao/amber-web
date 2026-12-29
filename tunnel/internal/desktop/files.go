@@ -116,8 +116,7 @@ func (s *server) bindProject(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(result)
+	writeJSON(w, r, http.StatusOK, result)
 }
 
 func (s *server) files(w http.ResponseWriter, r *http.Request) {
@@ -179,8 +178,7 @@ func (s *server) files(w http.ResponseWriter, r *http.Request) {
 			fileError(w, err)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(struct {
+		writeJSON(w, r, http.StatusOK, struct {
 			Path     string
 			ReadOnly bool
 			Files    []transferfs.File

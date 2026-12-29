@@ -3,6 +3,7 @@ package desktop
 import (
 	"amber/hc"
 	"amber/internal/access"
+	"amber/internal/conversation"
 	"amber/internal/projectfs"
 	"amber/internal/update"
 	"amber/internal/workspacefs"
@@ -317,14 +318,14 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), 409)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
 	if a.Op == "list" {
 		// Older servers close unknown control messages. Advertise support
 		// on the list request that precedes both kinds of WebSocket.
 		w.Header().Set("Amber-Resume", "1")
 		w.Header().Set("Amber-Resources", "1")
+		w.Header().Set("Amber-Chat-Watch", "1")
 	}
-	json.NewEncoder(w).Encode(result)
+	writeJSON(w, r, http.StatusOK, result)
 }
 
 // A single, client-initiated liveness check after a network change or
@@ -346,12 +347,23 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if r.URL.Path == "/events" {
 		// The event channel still accepts no workspace or terminal actions.
-		ws.SetReadLimit(128)
+		ws.SetReadLimit(256)
+		chatSignals := make(chan signal, 4)
 		go func() {
 			defer cancel()
+			var stopChat context.CancelFunc
+			defer func() {
+				if stopChat != nil {
+					stopChat()
+				}
+			}()
 			for {
 				kind, data, err := ws.Read(ctx)
-				var msg struct{ Op string }
+				var msg struct {
+					Op      string
+					Address string
+					Created int64
+				}
 				if err != nil || kind != websocket.MessageText || json.Unmarshal(data, &msg) != nil {
 					return
 				}
@@ -363,6 +375,28 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 					write, stop := context.WithTimeout(ctx, 5*time.Second)
 					err = wsjson.Write(write, ws, map[string]resources{"resources": sample})
 					stop()
+				case "watch-chat":
+					if stopChat != nil {
+						stopChat()
+						stopChat = nil
+					}
+					if msg.Address != "" && msg.Created > 0 {
+						wctx, wcancel := context.WithCancel(ctx)
+						stopChat = wcancel
+						addr, created := msg.Address, msg.Created
+						go func() {
+							path := s.chatFile(wctx, addr, created)
+							if path == "" || wctx.Err() != nil {
+								return
+							}
+							conversation.WatchFile(wctx, path, func() {
+								select {
+								case chatSignals <- signal{addr, "chat"}:
+								default:
+								}
+							})
+						}()
+					}
 				default:
 					return
 				}
@@ -381,6 +415,7 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-ctx.Done():
 				return
+			case msg = <-chatSignals:
 			case <-spacesChanged:
 				spacesChanged = s.workspaces.watch()
 				msg = signal{"", "workspaces"}

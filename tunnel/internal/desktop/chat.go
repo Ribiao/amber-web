@@ -125,3 +125,18 @@ func (s *server) chat(parent context.Context, a action) (any, error) {
 	}
 	return true, nil
 }
+
+func (s *server) chatFile(ctx context.Context, address string, created int64) string {
+	if address == "" || created <= 0 {
+		return ""
+	}
+	snapshot, err := s.request(ctx, action{Op: "chat", Address: address, Created: created})
+	if err != nil {
+		return ""
+	}
+	v := snapshot.(chatSnapshot).view("", true)
+	if !v.Available {
+		return ""
+	}
+	return v.FilePath()
+}

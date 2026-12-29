@@ -269,6 +269,7 @@ window.amberTerminal = {
   desktopViewport:touchMode?null:parent.visualViewport,
   // Frames opened by an older workspace still use an isolated parser.
   engine:owner.engine || WebAssembly.compileStreaming(fetch('ghostty-vt.wasm'+new URL(document.currentScript.src).search)),
+  keyInstance:owner.keyInstance,
   pictures:owner.pictures,
   active:owner.active,
   covered:owner.covered,
@@ -277,6 +278,7 @@ window.amberTerminal = {
   afterPreview:()=>owner.focus?.(),
   beforePaint() { return owner.beforePaint?.(); },
   afterPaint:owner.afterPaint,
+  cellMetrics:owner.cellMetrics,
   gesture:owner.gesture,
   postMessage(data) { owner.message(JSON.parse(data)); },
   bindDock(movable, bindPress) {

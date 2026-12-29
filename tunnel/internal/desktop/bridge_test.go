@@ -84,7 +84,13 @@ func TestSurfaceAndAssets(t *testing.T) {
 				t.Fatal("renderer must only fetch its own terminal module", csp)
 			}
 			b := w.Body.String()
-			if !strings.Contains(b, "surface.js") || strings.Index(b, "surface.js") >= strings.Index(b, "screen.js") {
+			if !strings.Contains(b, "surface-core.js") {
+				t.Fatal("missing bundled surface script")
+			}
+			bw := httptest.NewRecorder()
+			s.ServeHTTP(bw, httptest.NewRequest("GET", "http://"+s.host+"/surface-core.js", nil))
+			bundle := bw.Body.String()
+			if !strings.Contains(bundle, "window.amberTerminal") || strings.Index(bundle, "window.amberTerminal") >= strings.Index(bundle, "installCodexContrast") {
 				t.Fatal("bridge must precede screen")
 			}
 		} else if !strings.Contains(w.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {

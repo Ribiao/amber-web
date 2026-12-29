@@ -57,11 +57,12 @@ function installTextRuns(renderer) {
       !renderer.renderLine || !renderer.renderCellText || !renderer.renderCellBackground ||
       !renderer.rgbToCSS || !renderer.metrics || !renderer.theme) return;
   const line = renderer.renderLine.bind(renderer);
-  let size, family, font, width, spacing, enabled;
+  let size, family, font, boldFont, width, spacing, boldSpacing, enabled, boldBatch, cjkBatch;
   function measure() {
     size = renderer.fontSize;
     family = renderer.fontFamily;
     font = size + 'px ' + family;
+    boldFont = 'bold ' + font;
     width = renderer.metrics.width;
     ctx.save();
     try {
@@ -73,13 +74,34 @@ function installTextRuns(renderer) {
       // Some engines accept the property but ignore/round the spacing.
       // Check narrow and wide characters separately to reject fallback
       // proportional fonts. Cap the length of a run to bound any drift.
-      return ['i'.repeat(64), 'W'.repeat(64), '0f!=><| +-'.repeat(6)].every(s =>
+      const ok = ['i'.repeat(64), 'W'.repeat(64), '0f!=><| +-'.repeat(6)].every(s =>
         Math.abs(ctx.measureText(s).width - s.length * width) < .05);
-    } catch { return false; }
+      // Verify bold monospace advance independently before batching bold runs.
+      ctx.font = boldFont;
+      ctx.letterSpacing = '0px';
+      boldSpacing = (width - ctx.measureText('M').width) + 'px';
+      ctx.letterSpacing = boldSpacing;
+      boldBatch = ok && ['i'.repeat(64), 'W'.repeat(64), '0f!=><| +-'.repeat(6)].every(s =>
+        Math.abs(ctx.measureText(s).width - s.length * width) < .05);
+      // Verify CJK double-width exact alignment before batching Han glyphs.
+      ctx.font = font;
+      ctx.letterSpacing = '0px';
+      const cjkSample = '测试渲染中文汉字';
+      cjkBatch = ok && Math.abs(ctx.measureText(cjkSample.repeat(4)).width - 32 * 2 * width) < .02 &&
+        [...cjkSample].every(ch => Math.abs(ctx.measureText(ch).width - 2 * width) < .02);
+      return ok;
+    } catch { boldBatch = cjkBatch = false; return false; }
     finally { ctx.restore(); }
   }
-  const plain = c => c.width === 1 && !c.flags && !c.grapheme_len && !c.hyperlink_id &&
-    c.codepoint >= 32 && c.codepoint < 127;
+  // Ghostty CellFlags: BOLD=1, FAINT=128. Batch plain, bold (when verified) and faint runs.
+  const batchAscii = c => {
+    if (c.width !== 1 || c.grapheme_len || c.hyperlink_id || c.codepoint < 32 || c.codepoint >= 127) return false;
+    const f = c.flags;
+    if (!f || f === 128) return true;
+    return boldBatch && (f === 1 || f === 129);
+  };
+  const batchCJK = c => cjkBatch && c.width === 2 && !c.flags && !c.grapheme_len && !c.hyperlink_id &&
+    c.codepoint >= 0x4e00 && c.codepoint <= 0x9fff;
   renderer.renderLine = (row, y, cols) => {
     if (width !== renderer.metrics.width || size !== renderer.fontSize || family !== renderer.fontFamily)
       enabled = measure();
@@ -107,36 +129,72 @@ function installTextRuns(renderer) {
       ctx.fillStyle = renderer.rgbToCSS(r, g, b);
       ctx.fillRect(start * width, top, (col - start) * width, height);
     }
-    for (let col = 0; col < row.length;) {
-      const cell = row[col++];
-      if (!cell.width) continue;
-      const start = col - 1;
-      if (!plain(cell)) {
-        renderer.renderCellText(cell, start, y);
-        continue;
-      }
-      if (cell.codepoint === 32) continue;
-      const end = Math.min(row.length, start + 64);
-      while (col < end) {
-        const c = row[col];
-        if (!plain(c) || c.fg_r !== cell.fg_r || c.fg_g !== cell.fg_g || c.fg_b !== cell.fg_b) break;
-        col++;
-      }
-      if (col - start < 4) {
-        for (let x = start; x < col; x++) renderer.renderCellText(row[x], x, y);
-        continue;
-      }
-      let text = '';
-      for (let x = start; x < col; x++) text += String.fromCharCode(row[x].codepoint);
+    let stateSaved = false, curFont = '', curSpacing = '', curAlpha = 1, curFill = '';
+    const enterBatch = () => {
+      if (stateSaved) return;
       ctx.save();
-      try {
-        ctx.font = font;
-        ctx.fontKerning = 'none';
-        ctx.letterSpacing = spacing;
-        ctx.fillStyle = renderer.rgbToCSS(cell.fg_r, cell.fg_g, cell.fg_b);
-        ctx.fillText(text, start * width, top + baseline);
-      } finally { ctx.restore(); }
-    }
+      ctx.fontKerning = 'none';
+      stateSaved = true;
+      curFont = curSpacing = curFill = '';
+      curAlpha = 1;
+    };
+    const leaveBatch = () => {
+      if (!stateSaved) return;
+      ctx.restore();
+      stateSaved = false;
+    };
+    try {
+      for (let col = 0; col < row.length;) {
+        const cell = row[col++];
+        if (!cell.width) continue;
+        const start = col - 1;
+        if (batchAscii(cell)) {
+          if (cell.codepoint === 32) continue;
+          const flags = cell.flags;
+          const end = Math.min(row.length, start + 64);
+          while (col < end) {
+            const c = row[col];
+            if (!batchAscii(c) || c.flags !== flags || c.fg_r !== cell.fg_r || c.fg_g !== cell.fg_g || c.fg_b !== cell.fg_b) break;
+            col++;
+          }
+          let text = '';
+          for (let x = start; x < col; x++) text += String.fromCharCode(row[x].codepoint);
+          enterBatch();
+          const isBold = (flags & 1) !== 0;
+          const wantFont = isBold ? boldFont : font;
+          const wantSpacing = isBold ? boldSpacing : spacing;
+          const wantAlpha = (flags & 128) ? 0.5 : 1;
+          const wantFill = renderer.rgbToCSS(cell.fg_r, cell.fg_g, cell.fg_b);
+          if (curFont !== wantFont) { ctx.font = curFont = wantFont; }
+          if (curSpacing !== wantSpacing) { ctx.letterSpacing = curSpacing = wantSpacing; }
+          if (curAlpha !== wantAlpha) { ctx.globalAlpha = curAlpha = wantAlpha; }
+          if (curFill !== wantFill) { ctx.fillStyle = curFill = wantFill; }
+          ctx.fillText(text, start * width, top + baseline);
+          continue;
+        }
+        if (batchCJK(cell)) {
+          const end = Math.min(row.length, start + 64);
+          let text = String.fromCharCode(cell.codepoint);
+          col++; // skip trailing spacer of first wide cell
+          while (col < end) {
+            const c = row[col];
+            if (!batchCJK(c) || c.fg_r !== cell.fg_r || c.fg_g !== cell.fg_g || c.fg_b !== cell.fg_b) break;
+            text += String.fromCharCode(c.codepoint);
+            col += 2;
+          }
+          enterBatch();
+          const wantFill = renderer.rgbToCSS(cell.fg_r, cell.fg_g, cell.fg_b);
+          if (curFont !== font) { ctx.font = curFont = font; }
+          if (curSpacing !== '0px') { ctx.letterSpacing = curSpacing = '0px'; }
+          if (curAlpha !== 1) { ctx.globalAlpha = curAlpha = 1; }
+          if (curFill !== wantFill) { ctx.fillStyle = curFill = wantFill; }
+          ctx.fillText(text, start * width, top + baseline);
+          continue;
+        }
+        leaveBatch();
+        renderer.renderCellText(cell, start, y);
+      }
+    } finally { leaveBatch(); }
   };
 }
 
@@ -952,13 +1010,15 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
   try {
     const el = document.getElementById('term');
     const {init, Ghostty, Terminal, FitAddon} = window.GhosttyWeb;
-    let ghostty, compiled;
+    let ghostty, compiled, sharedKeys = false;
     if (window.amberTerminal.engine) {
       compiled = await window.amberTerminal.engine;
       if (!compiled) throw Error('Terminal engine unavailable');
-      // Share the compiled code only. The allocator, screen, scrollback
-      // and input encoder must belong to this one terminal.
-      const instance = await WebAssembly.instantiate(compiled, {env: {log() {}}});
+      // Reuse the workspace's single KeyEncoder WASM instance when available;
+      // each terminal's VT parser, screen and scrollback stay isolated in its Worker.
+      const reused = window.amberTerminal.keyInstance && await window.amberTerminal.keyInstance;
+      const instance = reused || await WebAssembly.instantiate(compiled, {env: {log() {}}});
+      sharedKeys = !!reused;
       ghostty = new Ghostty(instance);
     } else {
       // An older workspace can still create a frame after a server update.
@@ -1902,7 +1962,7 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
     // Read backing dimensions, not layout. The host asks only on tab switches.
     window.terminalBytes = () => {
       const canvas = renderer?.getCanvas?.();
-      const heap = remote ? remote.retainedBytes() + ghostty.memory.buffer.byteLength : term.wasmTerm?.memory?.buffer.byteLength || (8 << 20);
+      const heap = remote ? remote.retainedBytes() + (sharedKeys ? 0 : ghostty.memory.buffer.byteLength) : term.wasmTerm?.memory?.buffer.byteLength || (8 << 20);
       return heap + (canvas ? 8 * canvas.width * canvas.height : 0) + (graphics?.retainedBytes?.() || 0);
     };
     positionIME = window.amberTerminal.bindDesktop?.(term, input, openKeyboard);
@@ -1972,6 +2032,8 @@ function installKeyPanel(term, send, openKeyboard, openDraft, showHint, canTrack
       if (anchor !== null) term.scrollToLine(Math.max(0, term.getScrollbackLength() - anchor));
       if (anchor !== null || !latest.hidden) indicator();
       invalidate();
+      if (renderer.metrics?.width && renderer.metrics?.height)
+        window.amberTerminal.cellMetrics?.(renderer.metrics.width, renderer.metrics.height, term.options.fontSize);
       post({op: 'size', cols: term.cols, rows: term.rows});
     }
     window.setTerminalFontSize = size => {

@@ -51,7 +51,7 @@ func (s *server) contentPolicy(route, host string) string {
 	case "/preview-eda.html", "/preview-model.html", "/preview-html.html":
 		// Opaque frames receive only the explicitly opened file over a private port.
 		return "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
-	case "/vt-worker.js":
+	case "/vt-worker.js", "/vt-worker-bundle.js":
 		// The parser only imports the bundled engine. It needs no network
 		// data, nested workers, or access to the workspace API.
 		return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'"

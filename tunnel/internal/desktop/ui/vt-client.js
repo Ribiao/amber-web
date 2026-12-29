@@ -1,8 +1,9 @@
 'use strict';
 // One request in flight. A stalled parser cannot block input, navigation
 // or any other surface. Never retry bytes or replay keystrokes on failure.
-const vtWorkerURL = new URL('vt-worker.js', document.currentScript.src);
-vtWorkerURL.search = new URL(document.currentScript.src).search;
+const vtScriptURL = new URL(document.currentScript.src);
+const vtWorkerURL = new URL(vtScriptURL.pathname.endsWith('/surface-core.js') ? 'vt-worker-bundle.js' : 'vt-worker.js', vtScriptURL);
+vtWorkerURL.search = vtScriptURL.search;
 
 async function openTerminalWorker(module, term, fail) {
   const worker = new Worker(vtWorkerURL, {name:'Amber VT'});
@@ -57,15 +58,36 @@ async function openTerminalWorker(module, term, fail) {
   } catch (e) { close(); throw e; }
 
   // The canvas, selection and IME use synchronous reads of the last
-  // committed grid. Keep the same cell objects across normal redraws.
-  let history, historyPending=false, full=true, decoded=false;
-  const changed=new Set();
+  // committed grid. Keep the same cell objects across normal redraws and
+  // update only dirty rows on partial worker frames.
+  let historyChunks=[], historyLoaded=false, historyBytes=0, historyPending=false;
+  let full=true, decoded=false;
+  const changed=new Set(), dirtyDecode=new Set();
   const pool=[];
-  function decode(frame, start, length, cells) {
-    const bytes=frame.cells, view=new DataView(bytes.buffer);
-    cells.length=length;
-    for(let i=0,p=start*16;i<length;i++,p+=16){
-      const c=cells[i]??={};
+  const stride=16;
+
+  // Per-row sparse indices for live marks/links so partial row updates are O(row).
+  let liveRowMarks=[], liveRowLinks=[], liveUrlIndex=new Map();
+  function resetLiveIndices(frame) {
+    liveRowMarks=Array.from({length:frame.rows},()=>null);
+    liveRowLinks=Array.from({length:frame.rows},()=>null);
+    liveUrlIndex=new Map();
+    for(let i=0;i<frame.urls.length;i++)liveUrlIndex.set(frame.urls[i],i);
+    for(const [cellIdx,val] of frame.marks){
+      const y=Math.floor(cellIdx/frame.cols);
+      (liveRowMarks[y]??=new Map()).set(cellIdx,val);
+    }
+    for(const [cellIdx,val] of frame.links){
+      const y=Math.floor(cellIdx/frame.cols);
+      (liveRowLinks[y]??=new Map()).set(cellIdx,val);
+    }
+  }
+  resetLiveIndices(live);
+
+  function decodeRange(frame, startCell, length, cells, dstStart=0) {
+    const bytes=frame.cells, view=new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for(let i=0,p=startCell*stride;i<length;i++,p+=stride){
+      const c=cells[dstStart+i]??={};
       c.codepoint=view.getUint32(p,true);
       c.fg_r=bytes[p+4];c.fg_g=bytes[p+5];c.fg_b=bytes[p+6];
       c.bg_r=bytes[p+7];c.bg_g=bytes[p+8];c.bg_b=bytes[p+9];
@@ -74,6 +96,61 @@ async function openTerminalWorker(module, term, fail) {
     }
     return cells;
   }
+
+  function mergePartialLive(patch) {
+    const cols=live.cols, rowBytes=cols*stride;
+    for(let idx=0;idx<patch.changed.length;idx++){
+      const y=patch.changed[idx];
+      live.cells.set(patch.cells.subarray(idx*rowBytes,(idx+1)*rowBytes),y*rowBytes);
+      live.wraps[y]=patch.wraps[idx];
+      if(liveRowMarks[y]){
+        for(const key of liveRowMarks[y].keys())live.marks.delete(key);
+        liveRowMarks[y]=null;
+      }
+      if(liveRowLinks[y]){
+        for(const key of liveRowLinks[y].keys())live.links.delete(key);
+        liveRowLinks[y]=null;
+      }
+      if(decoded)dirtyDecode.add(y);
+    }
+    for(const [cellIdx,val] of patch.marks){
+      const idx=Math.floor(cellIdx/cols), x=cellIdx%cols, y=patch.changed[idx];
+      const dst=y*cols+x;
+      live.marks.set(dst,val);
+      (liveRowMarks[y]??=new Map()).set(dst,val);
+    }
+    if(patch.links.size){
+      const remap=patch.urls.map(u=>{
+        let id=liveUrlIndex.get(u);
+        if(id===undefined){id=live.urls.length;live.urls.push(u);liveUrlIndex.set(u,id)}
+        return id;
+      });
+      for(const [cellIdx,urlIdx] of patch.links){
+        const idx=Math.floor(cellIdx/cols), x=cellIdx%cols, y=patch.changed[idx];
+        const dst=y*cols+x, mapped=remap[urlIdx];
+        live.links.set(dst,mapped);
+        (liveRowLinks[y]??=new Map()).set(dst,mapped);
+      }
+    }
+    live.history=patch.history;
+    live.cursor=patch.cursor;
+    live.alternate=patch.alternate;
+    live.mouse=patch.mouse;
+    live.modes=patch.modes;
+    live.heap=patch.heap;
+    live.response=patch.response;
+  }
+
+  function clearHistoryChunks() {
+    historyChunks=[];historyLoaded=false;historyBytes=0;
+  }
+  function setFullHistory(back) {
+    if(!back){clearHistoryChunks();return}
+    historyChunks=[{frame:back,start:0,rows:back.rows}];
+    historyBytes=back.cells.byteLength;
+    historyLoaded=true;
+  }
+
   // During a read, keep a bounded prefix of pages Ghostty has recycled.
   // Reuse immutable frames, so links and combining marks share the same
   // coordinates as the cells. Release them as soon as we return to live.
@@ -85,12 +162,55 @@ async function openTerminalWorker(module, term, fail) {
     // An absolute selection cannot be carried across discarded history.
     term.clearSelection();
   }
+  function pinChunks(chunks) {
+    for(const seg of chunks){
+      const bytes=seg.frame.cells.byteLength;
+      if(bytes>maxPinBytes){releasePrefix();return false}
+      while(prefix.length>=16 || pinBytes+bytes>maxPinBytes){
+        const oldest=prefix.shift();
+        if(!oldest)break;
+        pinned-=oldest.rows;
+        pinBytes-=oldest.bytes;
+        term.clearSelection();
+      }
+      prefix.push({frame:seg.frame,start:seg.start,rows:seg.rows,bytes});
+      pinned+=seg.rows;
+      pinBytes+=bytes;
+    }
+    return true;
+  }
+  function evictHistoryFront(count, keepForPin) {
+    const removed=[];
+    let left=count;
+    while(left>0 && historyChunks.length){
+      const head=historyChunks[0];
+      if(head.rows<=left){
+        historyChunks.shift();
+        historyBytes-=head.frame.cells.byteLength;
+        if(keepForPin)removed.push(head);
+        left-=head.rows;
+      }else{
+        if(keepForPin)removed.push({frame:head.frame,start:head.start,rows:left});
+        head.start+=left;
+        head.rows-=left;
+        left=0;
+      }
+    }
+    return removed;
+  }
   function locate(y) {
     for(const page of prefix){
-      if(y<page.rows)return [page.frame,y];
+      if(y<page.rows)return [page.frame,page.start+y];
       y-=page.rows;
     }
-    return y<live.history ? [history,y] : [live,y-live.history];
+    if(y<live.history){
+      for(const seg of historyChunks){
+        if(y<seg.rows)return [seg.frame,seg.start+y];
+        y-=seg.rows;
+      }
+      return [null,0];
+    }
+    return [live,y-live.history];
   }
   function apply(frame,output=false) {
     // Read the offset on completion, after any gesture during this write.
@@ -98,30 +218,53 @@ async function openTerminalWorker(module, term, fail) {
     const removed=frame.evicted;
     advanced=frame.history-live.history+removed;
     const continuous=offset&&!live.alternate&&!frame.alternate&&frame.cols===live.cols;
+    const shouldPin=!!(continuous && !(output && (advanced<0 || !frame.history)) && removed && historyLoaded && removed<=live.history);
     if(!continuous || (output && (advanced<0 || !frame.history)))releasePrefix();
-    else if(removed){
-      if(history && removed<=live.history && history.cells.byteLength<=maxPinBytes){
-        // At the limit, evict the oldest snapshot only. Discarding the
-        // entire prefix at once would skip several screens of newer rows.
-        while(prefix.length>=3 || pinBytes+history.cells.byteLength>maxPinBytes){
-          const oldest=prefix.shift();
-          pinned-=oldest.rows;
-          pinBytes-=oldest.frame.cells.byteLength;
-          term.clearSelection();
+
+    if(frame.backDelta){
+      const ev=frame.backDelta.evicted||0;
+      if(ev>0 && historyLoaded){
+        const evictedSegs=evictHistoryFront(ev,shouldPin && ev===removed);
+        if(shouldPin){
+          if(ev!==removed || !evictedSegs.length || !pinChunks(evictedSegs))releasePrefix();
         }
-        prefix.push({frame:history,rows:removed});
-        pinned+=removed;
-        pinBytes+=history.cells.byteLength;
-      }else releasePrefix();
+      }else if(shouldPin){
+        releasePrefix();
+      }
+    }else if(shouldPin){
+      const evictedSegs=evictHistoryFront(removed,true);
+      if(!evictedSegs.length || !pinChunks(evictedSegs))releasePrefix();
+    }else if(removed){
+      releasePrefix();
     }
     if(output && removed && !pinned && !live.alternate)term.clearSelection();
-    live=frame;
-    history=frame.back;
+
+    if(frame.partial){
+      mergePartialLive(frame);
+    }else{
+      live=frame;
+      resetLiveIndices(live);
+      decoded=false;
+      dirtyDecode.clear();
+    }
+
+    if(frame.back){
+      setFullHistory(frame.back);
+    }else if(frame.backDelta){
+      if(!historyLoaded){
+        clearHistoryChunks();
+      }else if(!frame.backDelta.unchanged && frame.backDelta.rows>0){
+        historyChunks.push({frame:frame.backDelta,start:0,rows:frame.backDelta.rows});
+        historyBytes+=frame.backDelta.cells.byteLength;
+      }
+    }else{
+      clearHistoryChunks();
+    }
+
     // A single paint can cover several completed worker jobs. Preserve
     // sparse row damage (including neighbors) until the painter consumes it.
     full ||= frame.full;
     if(!full)for(const row of frame.changed)changed.add(row);
-    decoded=false;
     if(output && offset){
       adjusting=true;
       try {
@@ -143,7 +286,16 @@ async function openTerminalWorker(module, term, fail) {
     needsFullRedraw:()=>full, isRowDirty:y=>full||changed.has(y),
     clearDirty:()=>{full=false;changed.clear()},
     getViewport(){
-      if(!decoded){decode(live,0,live.cols*live.rows,pool);decoded=true}
+      if(!decoded){
+        const total=live.cols*live.rows;
+        pool.length=total;
+        decodeRange(live,0,total,pool,0);
+        decoded=true;
+        dirtyDecode.clear();
+      }else if(dirtyDecode.size){
+        for(const y of dirtyDecode)decodeRange(live,y*live.cols,live.cols,pool,y*live.cols);
+        dirtyDecode.clear();
+      }
       return pool;
     },
     getLine(y){
@@ -155,7 +307,7 @@ async function openTerminalWorker(module, term, fail) {
     getScrollbackLine(y){
       if(y<0||y>=live.history+pinned)return null;
       const [frame,row]=locate(y);
-      return frame?decode(frame,row*live.cols,live.cols,[]):null;
+      return frame?decodeRange(frame,row*live.cols,live.cols,[]):null;
     },
     rowContinues(y){
       const [frame,row]=locate(y);
@@ -199,19 +351,19 @@ async function openTerminalWorker(module, term, fail) {
     },
     // Load a large history on the first scroll away from the live edge.
     needHistory(refresh) {
-      if(!live.history||!term.getViewportY()||history)return false;
+      if(!live.history||!term.getViewportY()||historyLoaded)return false;
       if(!historyPending){
         historyPending=true;
         enqueue(async()=>{
           historyPending=false;
-          if(!live.history||!term.getViewportY()||history)return;
-          history=await request({op:'history'});
+          if(!live.history||!term.getViewportY()||historyLoaded)return;
+          setFullHistory(await request({op:'history'}));
           full=true;
           refresh();
         });
       }
       return true;
     },
-    retainedBytes:()=>pinBytes+live.heap+live.cells.byteLength+(history?.cells.byteLength||0)
+    retainedBytes:()=>pinBytes+live.heap+live.cells.byteLength+historyBytes
   };
 }
