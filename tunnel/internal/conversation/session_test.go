@@ -171,6 +171,18 @@ func TestCodexUniqueLock(t *testing.T) {
 	}
 }
 
+func codexSessionLine(t testing.TB, home string) string {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{
+		"type":    "session_meta",
+		"payload": map[string]string{"id": demoID, "cwd": home, "source": "cli"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data) + "\n"
+}
+
 func TestIncrementalUnchangedAndFallback(t *testing.T) {
 	home, who := fixture(t)
 	who.Agent = "codex"
@@ -225,7 +237,7 @@ func TestIncrementalUnchangedAndFallback(t *testing.T) {
 	}
 
 	// 4. Rewrite file in place (same/larger size, altered prefix) -> anchor mismatch must force full read.
-	rewritten := `{"type":"session_meta","payload":{"id":"` + demoID + `","cwd":"` + home + `","source":"cli"}}` + "\n" +
+	rewritten := codexSessionLine(t, home) +
 		`{"type":"event_msg","payload":{"type":"user_message","thread_id":"` + demoID + `","message":"rewritten-long-content-1"}}` + "\n" +
 		`{"type":"event_msg","payload":{"type":"agent_message","thread_id":"` + demoID + `","message":"rewritten-long-content-2"}}` + "\n" +
 		`{"type":"response_item","payload":{"type":"function_call_output","output":"padding-to-exceed-previous-length-1234567890"}}` + "\n"
@@ -254,7 +266,7 @@ func BenchmarkCodexReadUnchangedNonDisplayAppend(b *testing.B) {
 	logFile := filepath.Join(home, ".codex", "sessions", "2026", "12", "29", "rollout-bench-"+demoID+".jsonl")
 	_ = os.MkdirAll(filepath.Dir(logFile), 0700)
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, `{"type":"session_meta","payload":{"id":"%s","cwd":"%s","source":"cli"}}`+"\n", demoID, home)
+	buf.WriteString(codexSessionLine(b, home))
 	tool := strings.Repeat("source line for benchmark test ", 30)
 	for i := 0; i < 1800; i++ {
 		if i%18 == 0 {
