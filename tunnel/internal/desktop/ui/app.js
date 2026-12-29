@@ -223,7 +223,22 @@ function remember(k){
 }
 let rows=[],current=null,active=null,loaded=false,events,refreshing,refreshAgain=false;
 let refreshTimer,eventTimer,noticeTimer,eventDelay=600,refreshRetries=0,leaving=false;
-let resumeChecks=false,hiddenSince=pageActivity.hidden?Date.now():0;
+let resumeChecks=false,chatWatchSupport=false,surfacePreload=false,hiddenSince=pageActivity.hidden?Date.now():0;
+const cellMetrics=(()=>{
+  let map={};
+  try{map=JSON.parse(sessionStorage.getItem('amber.cellMetrics')||'{}')||{}}catch{}
+  const key=size=>(touchMode?'t':'d')+':'+size;
+  return {
+    get:size=>{const m=map[key(size)];return m&&m.cw>0&&m.ch>0?m:null},
+    set(size,cw,ch){
+      if(!(size>=10&&size<=18&&cw>1&&ch>1))return;
+      const k=key(size),prev=map[k];
+      if(prev&&prev.cw===cw&&prev.ch===ch)return;
+      map[k]={cw,ch};
+      try{sessionStorage.setItem('amber.cellMetrics',JSON.stringify(map))}catch{}
+    }
+  };
+})();
 const localHost=['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 // An OS offline report is only a reason to defer automatic retries after
 // failure. It must never close a working LAN connection or block a user.
@@ -766,8 +781,16 @@ function render(){
   if(!current){set('dims','');renderHome()}
 }
 async function api(data) {
-  const res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),
-    keepalive:data.op==='panes',signal:AbortSignal.timeout(15000)});
+  let res;
+  if(data.op==='list'&&data.includePanes&&window.__amberBootList){
+    const boot=window.__amberBootList;window.__amberBootList=null;
+    const settled=await boot;
+    if(settled.err)throw settled.err;
+    res=settled.res;
+  }else{
+    res=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),
+      keepalive:data.op==='panes',signal:AbortSignal.timeout(15000)});
+  }
   if(res.status===401||res.status===403) {
     spaces.clear();loaded=false;rows=[];pictureStore.clear();home();events?.close();events=null;
     if(res.status===401)window.checkAccess?.();
@@ -776,10 +799,38 @@ async function api(data) {
   if(!res.ok){const error=Error(await res.text());error.status=res.status;throw error}
   if(data.op==='list'){
     resumeChecks=res.headers.get('Amber-Resume')==='1';
+    chatWatchSupport=res.headers.get('Amber-Chat-Watch')==='1';
+    surfacePreload=res.headers.get('Amber-Surface-Preload')==='1';
     hostUsage.enable(res.headers.get('Amber-Resources')==='1');
     reachedHost();
   }
   return res.json();
+}
+function applyListSnapshot(snapshot){
+  const next=Array.isArray(snapshot)?snapshot:snapshot.tabs;
+  const metadataChanged=spaces.receive(snapshot.workspaces,snapshot.workspaceError);
+  const changed=metadataChanged||!loaded||JSON.stringify(rows)!==JSON.stringify(next);
+  const siblings=current?panes.members(current):[];
+  rows=next;
+  if(changed)for(const [id,item] of pictureStore)if(!find(item.k))pictureStore.delete(id);
+  const regrouped=syncTabs(snapshot.groups);
+  loaded=true;
+  if(!events)watch();
+  for(const k of warm.keys())if(!find(k))evict(k);
+  if(current&&!find(current)){
+    const survivor=siblings.map(find).find(Boolean);
+    if(survivor)openTab(survivor);else home();
+    warn('原终端已经结束');
+  }
+  if(spaces.problem)status('分组读取失败','error');else status('已连接','ok');
+  if(changed||regrouped)redrawList();
+  if(restore&&pageActivity.hidden)pendingRefresh=true;
+  else if(restore){
+    const tab=find(restore);restore='';
+    if(tab&&!current)openTab(tab);
+    else if(!tab)remember(null);
+  }
+  if(!restore)finishStartup();
 }
 async function refresh(){
   if(refreshing){refreshAgain=true;return refreshing}
@@ -790,32 +841,9 @@ async function refresh(){
       const before=revision;
       const snapshot=await api({op:'list',includePanes:true});
       refreshRetries=0;
-      const next=Array.isArray(snapshot)?snapshot:snapshot.tabs;
       if(before!==revision){refreshAgain=true;return}
       if(leaving)return;
-      const metadataChanged=spaces.receive(snapshot.workspaces,snapshot.workspaceError);
-      const changed=metadataChanged||!loaded||JSON.stringify(rows)!==JSON.stringify(next);
-      const siblings=current?panes.members(current):[];
-      rows=next;
-      if(changed)for(const [id,item] of pictureStore)if(!find(item.k))pictureStore.delete(id);
-      const regrouped=syncTabs(snapshot.groups);
-      loaded=true;
-      if(!events)watch();
-      for(const k of warm.keys())if(!find(k))evict(k);
-      if(current&&!find(current)){
-        const survivor=siblings.map(find).find(Boolean);
-        if(survivor)openTab(survivor);else home();
-        warn('原终端已经结束');
-      }
-      if(spaces.problem)status('分组读取失败','error');else status('已连接','ok');
-      if(changed||regrouped)redrawList();
-      if(restore&&pageActivity.hidden)pendingRefresh=true;
-      else if(restore){
-        const tab=find(restore);restore='';
-        if(tab&&!current)openTab(tab);
-        else if(!tab)remember(null);
-      }
-      if(!restore)finishStartup();
+      applyListSnapshot(snapshot);
     }catch(e){
       retryable=!e.status||e.status===408||e.status===429||e.status>=500;
       status('HC 未连接','error');warn(e.message);redrawList();
@@ -1009,19 +1037,26 @@ const hostUsage=(()=>{
   }).observe(bar);
   return {enable:on=>bar.classList.toggle('enabled',on),poll,update,stop};
 })();
+let watchedChat=null;
+function syncChatWatch(target){
+  watchedChat=target||null;
+  if(!chatWatchSupport||events?.readyState!==WebSocket.OPEN)return;
+  events.send(JSON.stringify(watchedChat?{op:'watch-chat',address:watchedChat.address,created:watchedChat.created}:{op:'watch-chat'}));
+}
 function watch() {
   if(events||!canWatch())return;
   clearTimeout(eventTimer);
   const ws=events=socket('events',lost=>{
     if(events===lost){events=null;watch()}
   });
-  ws.onopen=()=>{if(ws===events){hostUsage.poll();window.amberSettings?.connected?.()}};
+  ws.onopen=()=>{if(ws===events){hostUsage.poll();if(watchedChat&&chatWatchSupport)syncChatWatch(watchedChat);window.amberSettings?.connected?.()}};
   ws.onmessage=e=>{
     if(ws!==events)return;
     const msg=JSON.parse(e.data);
     if(msg.resources){hostUsage.update(msg.resources);return}
     const [address,kind]=msg;
     eventDelay=600;
+    if(kind==='chat'){if(address)conversation.changed(address,kind);return}
     if(address){notifyTask(address,kind);conversation.changed(address,kind)}
     queueRefresh(kind==='panes'||kind==='workspaces'?40:450);
   };
@@ -1159,11 +1194,13 @@ function attachPane(slot,retries=0){
   let lastScreen=slot.view?.dispose(true);
   notice(slot,lastScreen?'':'正在接入 '+t.Address+'…');
   if(k===current&&!lastScreen)set('dims','');
-  // Start loading the VT in parallel with the iframe and optional decoder.
+  // Start loading the VT, worker script and optional decoder in parallel with the iframe.
   const engine=window.amberVt?.();
+  const keyInstance=window.amberKeyInstance?.();
+  if(surfacePreload)window.amberPrefetchWorker?.();
   const output=window.amberStream?.open();
   const frame=node('iframe');frame.title='终端 '+t.Address;
-  let ws,ready=false,dimensions,initial,expires,credit=0,creditTimer,framed=false;
+  let ws,ready=false,surfaceReady=false,dimensions,initial,expires,credit=0,creditTimer,framed=false;
   let reconnect,interrupted=false,parkedAt=0;
   let screenTimer,received=false,painted=false;
   function releaseScreen(){
@@ -1179,7 +1216,7 @@ function attachPane(slot,retries=0){
   const encode=new TextEncoder();
   const batches=window.createTerminalBatcher({
     mobile:touchMode,
-    visible:()=>visible()&&view.connected()&&!pageActivity.hidden,
+    visible:()=>surfaceReady&&visible()&&view.connected()&&!pageActivity.hidden,
     foreground:()=>view===active,
     decode:p=>framed?output.decode(p):p,
     receive:(bytes,echo,firstReply)=>{
@@ -1235,7 +1272,7 @@ function attachPane(slot,retries=0){
     slot,frame,warn,touchMode,
     shortcut(e){if(visible()){deck.escape(e);if(active===view)shortcut(e)}},
     select(){if(visible()&&current!==k)openTab(find(k))},
-    foreground:()=>active===view,inputSerial:0,pictures:pictureCache(k),output,engine,
+    foreground:()=>active===view,covered:conversation.opened,inputSerial:0,pictures:pictureCache(k),output,engine,keyInstance,
     tools:()=>window.keyTools,
     previewImage:ref=>window.amberImages?.open(k,ref),
     copyText:(text,_hit,grid)=>{if(active===view&&visible())openTerminalCopy(text,grid)},
@@ -1250,7 +1287,7 @@ function attachPane(slot,retries=0){
     },
     connecting:()=>connecting,
     connected:()=>ready&&ws.readyState===WebSocket.OPEN,
-    active:()=>current===k&&active===view&&visible()&&view.connected(),
+    active:()=>surfaceReady&&current===k&&active===view&&visible()&&view.connected(),
     promote(){
       frame.contentWindow?.setPaneFocus?.(true);
       if(dimensions)set('dims',dimensions.cols+' × '+dimensions.rows);
@@ -1261,6 +1298,7 @@ function attachPane(slot,retries=0){
       batches.afterPaint(ms);
       if(received&&!painted){painted=true;releaseScreen()}
     },
+    cellMetrics:(cw,ch,font)=>cellMetrics.set(font??fontSize(),cw,ch),
     gesture:batches.gesture,
     syncActivity(){
       const term=frame.contentWindow;
@@ -1333,10 +1371,22 @@ function attachPane(slot,retries=0){
       if(!visible())return;
       if(m.op==='error'){failed('Ghostty 加载失败');return}
       if(m.op==='size'){
-        dimensions=m;
+        dimensions={op:'size',cols:m.cols,rows:m.rows};
+        const firstReady=!surfaceReady;
+        surfaceReady=true;
         if(active===view)set('dims',m.cols+' × '+m.rows);
         if(!ws)connect();
-        else if(view.connected())send(m);
+        else if(view.connected()){
+          if(!initial||dimensions.cols!==initial.cols||dimensions.rows!==initial.rows){
+            initial=dimensions;
+            send(dimensions);
+          }
+          if(firstReady){
+            view.contrast();frame.contentWindow.enableInput();
+            if(pageActivity.hidden)view.syncActivity();
+            else{batches.resume();if(active===view)focus()}
+          }
+        }
         return;
       }
       if(!view.connected()||pageActivity.hidden)return;
@@ -1393,10 +1443,14 @@ function attachPane(slot,retries=0){
           if(!framed)return invalidOutput();
         }
         clearTimeout(pending);connecting=false;ready=true;notice(slot,'');
-        if(dimensions!==initial)send(dimensions);
-        view.contrast();frame.contentWindow.enableInput();
-        if(active===view){showCompression();view.tools()?.sync(k)}
-        if(pageActivity.hidden)view.syncActivity();else if(active===view)focus();
+        if(dimensions&&initial&&(dimensions.cols!==initial.cols||dimensions.rows!==initial.rows)){
+          initial=dimensions;send(dimensions);
+        }
+        if(surfaceReady){
+          view.contrast();frame.contentWindow.enableInput();
+          if(active===view){showCompression();view.tools()?.sync(k)}
+          if(pageActivity.hidden)view.syncActivity();else{batches.resume();if(active===view)focus()}
+        }else if(active===view){showCompression();view.tools()?.sync(k)}
         return;
       }
       if(!ready||!(e.data instanceof ArrayBuffer))return;
@@ -1415,6 +1469,16 @@ function attachPane(slot,retries=0){
     failed('终端界面加载失败');
   };
   frame.src=rendererURL+'#'+fontSize();slot.body.append(frame);
+  if(surfacePreload&&!ws){
+    const metrics=cellMetrics.get(fontSize());
+    const w=slot.body.clientWidth,h=slot.body.clientHeight;
+    if(metrics&&w>=40&&h>=24){
+      const cols=Math.max(2,Math.floor((w-(touchMode?14:22)-15)/metrics.cw));
+      const rows=Math.max(1,Math.floor((h-(touchMode?4:16))/metrics.ch));
+      dimensions={op:'size',cols,rows};
+      connect();
+    }
+  }
 }
 
 const dialog=get('dialog'),fields=get('fields');

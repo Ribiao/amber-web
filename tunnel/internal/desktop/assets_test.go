@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestVersionPublicFieldsAndAccess(t *testing.T) {
@@ -86,15 +88,20 @@ func TestStaticRelease(t *testing.T) {
 		if !strings.Contains(html, ".js?"+key+"\"") {
 			t.Fatal("missing version", page)
 		}
+		if page == "/" && !strings.Contains(html, `src="app.js?`+key+`"`) {
+			t.Fatal("missing standalone app.js?v= reference required by deploy checks")
+		}
 	}
-	for _, url := range []string{"/ghostty-web.js", "/vt-worker.js", "/vt-client.js", "/surface", "/screen.js", "/app.css", "/terminal-stream.js", "/terminal-batch.js", "/zstd.wasm", "/ghostty-vt.wasm"} {
+	for _, url := range []string{"/core.css", "/core.js", "/app.js", "/extras.js", "/surface-core.js", "/ghostty-web.js", "/vt-worker.js", "/vt-worker-bundle.js", "/vt-client.js", "/surface", "/screen.js", "/app.css", "/terminal-stream.js", "/terminal-batch.js", "/zstd.wasm", "/ghostty-vt.wasm"} {
 		url += "?" + key
 		plain := get("GET", url, "gzip;q=0, br")
-		if strings.HasPrefix(url, "/vt-worker.js?") {
-			policy := plain.Header().Get("Content-Security-Policy")
+		policy := plain.Header().Get("Content-Security-Policy")
+		if strings.HasPrefix(url, "/vt-worker.js?") || strings.HasPrefix(url, "/vt-worker-bundle.js?") {
 			if !strings.Contains(policy, "connect-src 'none'") || !strings.Contains(policy, "worker-src 'none'") {
 				t.Fatal("worker network permissions", policy)
 			}
+		} else if !strings.HasPrefix(url, "/surface?") && policy != "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" {
+			t.Fatal("unexpected asset permissions", url, policy)
 		}
 		if strings.Contains(url, ".wasm?") && plain.Header().Get("Content-Type") != "application/wasm" {
 			t.Fatal("invalid WASM MIME", url)
@@ -117,9 +124,65 @@ func TestStaticRelease(t *testing.T) {
 			t.Fatal(url, err)
 		}
 	}
+	// Verify zstd static encoding round-trip and smaller payload than gzip.
+	zst := get("GET", "/ghostty-vt.wasm?"+key, "gzip, deflate, br, zstd")
+	gz := get("GET", "/ghostty-vt.wasm?"+key, "gzip")
+	if zst.Code != 200 || zst.Header().Get("Content-Encoding") != "zstd" || zst.Body.Len() >= gz.Body.Len() {
+		t.Fatalf("zstd static failed: code=%d ce=%q zst=%d gz=%d", zst.Code, zst.Header().Get("Content-Encoding"), zst.Body.Len(), gz.Body.Len())
+	}
+	dec, err := zstd.NewReader(zst.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainWasm := get("GET", "/ghostty-vt.wasm?"+key, "")
+	gotWasm, err := io.ReadAll(dec)
+	dec.Close()
+	if err != nil || !bytes.Equal(gotWasm, plainWasm.Body.Bytes()) {
+		t.Fatalf("zstd roundtrip mismatch: %v", err)
+	}
 	s.allow = func(string) bool { return false }
 	w := get("GET", "/screen.js?"+key, "gzip")
 	if w.Code != 403 || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestWriteJSONCompression(t *testing.T) {
+	items := make([]map[string]any, 80)
+	for i := range items {
+		items[i] = map[string]any{"role": "assistant", "text": strings.Repeat("message-content-", 8)}
+	}
+	rPlain := httptest.NewRequest("POST", "http://127.0.0.1:1469/api", nil)
+	wPlain := httptest.NewRecorder()
+	writeJSON(wPlain, rPlain, 200, items)
+	if wPlain.Header().Get("Content-Encoding") != "" {
+		t.Fatal("unexpected compression without Accept-Encoding")
+	}
+
+	rGzip := httptest.NewRequest("POST", "http://127.0.0.1:1469/api", nil)
+	rGzip.Header.Set("Accept-Encoding", "gzip, deflate")
+	wGzip := httptest.NewRecorder()
+	writeJSON(wGzip, rGzip, 200, items)
+	if wGzip.Header().Get("Content-Encoding") != "gzip" || wGzip.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("missing gzip headers: %v", wGzip.Header())
+	}
+	if wGzip.Body.Len() >= wPlain.Body.Len()/2 {
+		t.Fatalf("poor compression: plain=%d gzip=%d", wPlain.Body.Len(), wGzip.Body.Len())
+	}
+	zr, err := gzip.NewReader(wGzip.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := io.ReadAll(zr)
+	zr.Close()
+	if err != nil || !bytes.Equal(decoded, wPlain.Body.Bytes()) {
+		t.Fatalf("gzip roundtrip mismatch: %v", err)
+	}
+
+	// Small payloads (< 1 KiB) remain uncompressed.
+	wSmall := httptest.NewRecorder()
+	writeJSON(wSmall, rGzip, 201, map[string]bool{"ok": true})
+	if wSmall.Code != 201 || wSmall.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("small payload should stay plain: code=%d hdr=%v", wSmall.Code, wSmall.Header())
 	}
 }

@@ -33,8 +33,18 @@ PY
 for file in tunnel/internal/desktop/ui/*; do
   name=${file##*/}
   case "$name" in
-    index.html) route="" ;;
-    surface.html) route="surface?$version" ;;
+    index.html)
+      fetch ""
+      for ref in "core.css?$version" "core.js?$version" "app.js?$version" "extras.js?$version"; do
+        grep -Fq "$ref" "$tmp/live" || { echo "首页缺少预期资源引用 $ref" >&2; exit 1; }
+      done
+      continue
+      ;;
+    surface.html)
+      fetch "surface?$version"
+      grep -Fq "surface-core.js?$version" "$tmp/live" || { echo "终端页缺少预期资源引用 surface-core.js?$version" >&2; exit 1; }
+      continue
+      ;;
     *) route="$name?$version" ;;
   esac
   fetch "$route"
@@ -46,5 +56,9 @@ for file in tunnel/internal/desktop/ui/*; do
     echo "本机入口资源与源码不一致，请检查进程版本 $file" >&2
     exit 1
   fi
+done
+for bundle in core.css core.js extras.js surface-core.js vt-worker-bundle.js; do
+  fetch "$bundle?$version"
+  test -s "$tmp/live"
 done
 echo "$base 已核对工作区与终端资源 $version"

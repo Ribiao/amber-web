@@ -167,6 +167,17 @@ const base = path.resolve(__dirname, '../tunnel/internal/desktop/ui');
         await frame('font-reset', w => w.setTerminalFontSize(initial));
         out.runs = [a.runs,b.runs];
         await frame('seed', wipe + lines(rows - 1, 'row '));
+        // Keep the reference visible while the other surface misses multiple
+        // frames. The first paint after closing chat must have all the damage.
+        a.amberTerminal.covered = () => true;
+        const original = pixels(a);
+        for (const update of ['\x1b[1;1H第一行', '\x1b[4;3H\x1b[K', '\x1b[7;5Hlast ✨']) {
+          for (const w of [a,b]) await w.receive(seq(update));
+          await raf();
+        }
+        if (pixels(a).some((v,i) => v !== original[i])) throw Error('painted behind chat');
+        a.amberTerminal.covered = () => false;
+        await frame('reveal', w => w.revealTerminal());
         await frame('erase', '\x1b[2;2H\x1b[K');
         await frame('clear', wipe);
         await frame('seed', lines(rows, 'after '));

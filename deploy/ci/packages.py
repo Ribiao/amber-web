@@ -53,7 +53,7 @@ def assets():
     # Same byte stream as desktop.loadAssets, independently read from this checkout.
     h = hashlib.sha256()
     desktop = ROOT / "tunnel/internal/desktop"
-    paths = [file for line in (desktop / "assets.go").read_text().splitlines()
+    paths = [file for line in (desktop / "assets.go").read_text(encoding="utf-8").splitlines()
              if line.startswith("//go:embed ") for file in line.split()[1:]]
     for file in sorted(paths):
         body = (desktop / file).read_bytes()

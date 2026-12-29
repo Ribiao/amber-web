@@ -43,6 +43,44 @@ func (s *server) origin(host string) string {
 	}
 	return "http://" + host
 }
+
+const dataPolicy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+
+func (s *server) contentPolicy(route, host string) string {
+	switch route {
+	case "/preview-eda.html", "/preview-model.html", "/preview-html.html":
+		// Opaque frames receive only the explicitly opened file over a private port.
+		return "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'"
+	case "/vt-worker.js", "/vt-worker-bundle.js":
+		// The parser only imports the bundled engine. It needs no network
+		// data, nested workers, or access to the workspace API.
+		return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+	case "/api", "/updates", "/workspace/directories":
+		return dataPolicy
+	}
+	if strings.HasPrefix(route, "/auth/") {
+		return dataPolicy
+	}
+	// Ordinary subresources need no document or worker privileges.
+	switch filepath.Ext(route) {
+	case ".js", ".css", ".wasm", ".png", ".json":
+		return dataPolicy
+	}
+	ancestors := "'none'"
+	ws := "ws://"
+	if s.external {
+		ws = "wss://"
+	}
+	connect := "'self' data: " + ws + host
+	if route == "/surface" {
+		// A page opened before the upgrade has no compiled module to pass
+		// to its new frame. Only allow the fallback engine fetch here.
+		ancestors = "'self'"
+		connect = s.origin(host) + "/ghostty-vt.wasm"
+	}
+	return "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src " + connect + "; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors " + ancestors + "; base-uri 'none'; form-action 'none'"
+}
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
@@ -50,36 +88,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cross-Origin-Opener-Policy", "same-origin")
-	ancestors := "'none'"
-	if r.URL.Path == "/surface" {
-		ancestors = "'self'"
-	}
 	host := s.host
 	valid := s.acceptsHost(r.Host)
 	if valid {
 		host = r.Host
 	}
-	ws := "ws://"
-	if s.external {
-		ws = "wss://"
-	}
-	connect := "'self' data: " + ws + host
-	if r.URL.Path == "/surface" {
-		// A page opened before the upgrade has no compiled module to pass
-		// to its new frame. Only allow the fallback engine fetch here.
-		connect = s.origin(host) + "/ghostty-vt.wasm"
-	}
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src "+connect+"; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; frame-ancestors "+ancestors+"; base-uri 'none'; form-action 'none'")
-	// Opaque frames receive only the explicitly opened file over a private port.
-	switch r.URL.Path {
-	case "/preview-eda.html", "/preview-model.html", "/preview-html.html":
-		h.Set("Content-Security-Policy", "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
-	}
-	if r.URL.Path == "/vt-worker.js" {
-		// The parser only imports the bundled engine. It needs no network
-		// data, nested workers, or access to the workspace API.
-		h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-	}
+	h.Set("Content-Security-Policy", s.contentPolicy(r.URL.Path, host))
 	if !valid {
 		http.Error(w, "invalid host", 403)
 		return

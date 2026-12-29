@@ -10,7 +10,7 @@ function createConversation(){
   const supports=t=>Object.hasOwn(agents,agentOf(t));
   // Inactive tabs retain no message DOM or polling. Restore transient
   // input only after the server confirms the very same conversation.
-  const menu=get('chatCommands');
+  const menu=get('chatCommands'),shortcuts=get('chatShortcuts');
   const actions=[
     ['/resume','恢复历史会话'],['/fork','从当前会话分支','codex'],
     ['/model','选择模型'],['/status','查看状态','codex','claude'],
@@ -55,13 +55,16 @@ function createConversation(){
   function close(refocus=true){
     if(!session)return;
     clearTimeout(session.timer);
+    syncChatWatch(null);
     session=null;menu.hidden=true;menu.replaceChildren();
+    shortcuts.setAttribute('aria-expanded','false');
     history.replaceChildren();
     input.value='';input.style.height='';input.readOnly=false;
     latest.hidden=form.hidden=true;submit.disabled=true;
     note.textContent='';back.hidden=true;
     scroll.scrollTop=0;
     header();
+    eachView(v=>v.frame.contentWindow?.revealTerminal?.());
     if(refocus)focus();
   }
   function open(t){
@@ -106,8 +109,9 @@ function createConversation(){
   function message(m,s){
     const own=m.role==='user',row=node('article','',own?'question':'answer');
     const by=node('div','','chatBy');
-    if(!own)by.append(compactTabIcon({Agent:s.agent}));
-    by.append(node('strong',own?'你':s.label),copy(m.text,'复制这条消息'));
+    if(own)row.setAttribute('aria-label','你');
+    else by.append(compactTabIcon({Agent:s.agent}),node('strong',s.label));
+    by.append(copy(m.text,'复制这条消息'));
     row.append(by);
     // Text nodes only, even for model-generated markup, links and images.
     let blocks=m.text.split(/^\x60{3}([^\n]*)\n?/gm);
@@ -126,26 +130,55 @@ function createConversation(){
   }
   function bottom(){scroll.scrollTop=scroll.scrollHeight;latest.hidden=true}
   function nearEnd(){return scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<52}
+  const limitNote=()=>node('div','仅显示最近的消息，更早的内容请在终端查看','chatLimit');
+  const sameMessage=(a,b)=>a.role===b.role&&a.text===b.text;
+  // The server sends a bounded tail. Reuse a suffix only if its start
+  // is unambiguous and every surviving message still matches, in order.
+  function droppedPrefix(old,items){
+    if(!items.length)return 0;
+    const start=old.findIndex(m=>sameMessage(m,items[0]));
+    if(start<=0||old.length-start>=items.length)return 0;
+    for(let i=start;i<old.length;i++){
+      if(i>start&&sameMessage(old[i],items[0]))return 0;
+      if(!sameMessage(old[i],items[i-start]))return 0;
+    }
+    return start;
+  }
   function paint(s,data){
     const follow=!s.painted||nearEnd(),oldTop=scroll.scrollTop;
     const items=(Array.isArray(data.messages)?data.messages:[]).filter(m=>
       (m?.role==='user'||m?.role==='assistant')&&typeof m.text==='string');
     const available=!!data.available,limited=!!data.truncated;
     const emptyReady=!!(available&&data.canSend&&data.binding);
-    const old=s.items,append=s.painted&&s.available===available&&s.limited===limited&&
-      old.length>0&&old.length<items.length&&old.every((m,i)=>items[i].role===m.role&&items[i].text===m.text);
-    const unchanged=s.painted&&s.available===available&&s.limited===limited&&old.length===items.length&&
-      old.every((m,i)=>items[i].role===m.role&&items[i].text===m.text)&&
+    const old=s.items,compatible=s.painted&&s.available===available;
+    const prefix=compatible&&old.length<=items.length&&old.every((m,i)=>sameMessage(m,items[i]));
+    const unchanged=prefix&&s.limited===limited&&old.length===items.length&&
       (!!items.length||s.emptyReason===(data.reason||'')&&s.emptyReady===emptyReady);
     if(unchanged)return;
+    const drop=compatible&&available&&limited&&!prefix?droppedPrefix(old,items):0;
+    const append=prefix&&s.limited===limited&&old.length>0;
+    const addLimit=limited&&!s.limited;
     s.items=items;s.limited=limited;s.available=available;s.emptyReason=data.reason||'';s.emptyReady=emptyReady;s.painted=true;
-    if(append){
-      for(const m of items.slice(old.length))history.append(message(m,s));
-      if(follow)bottom();else latest.hidden=nearEnd();
+    if(append||drop){
+      const anchor=drop&&!follow?history.children[drop+(addLimit?0:1)]:null;
+      const before=anchor?.offsetTop;
+      if(drop){
+        if(addLimit)history.prepend(limitNote());
+        for(let i=0;i<drop;i++)history.children[1].remove();
+      }
+      // Share the same strings as the retained rows' copy handlers.
+      const kept=old.length-drop;
+      for(let i=0;i<kept;i++)items[i]=old[i+drop];
+      for(let i=kept;i<items.length;i++)history.append(message(items[i],s));
+      if(follow)bottom();
+      else{
+        if(anchor)scroll.scrollTop=oldTop+anchor.offsetTop-before;
+        latest.hidden=nearEnd();
+      }
       return;
     }
     const nodes=[];
-    if(limited)nodes.push(node('div','仅显示最近的消息，更早的内容请在终端查看','chatLimit'));
+    if(limited)nodes.push(limitNote());
     if(!items.length){
       const empty=node('div','','chatEmpty');
       empty.append(compactTabIcon({Agent:s.agent}),node('strong',s.label),
@@ -160,14 +193,19 @@ function createConversation(){
     if(follow)bottom();
     else{scroll.scrollTop=oldTop;latest.hidden=nearEnd()}
   }
-  function commands(s){
+  function commands(s,available=s.available){
     const q=input.value.trim().toLowerCase();
     const matches=actions.filter(([cmd,,...agents])=>cmd.startsWith(q)&&(!agents.length||agents.includes(s.agent)));
-    s.slash=q.startsWith('/');
+    if(input.value||!s.ready||s.sending)s.browsing=false;
+    s.slash=q.startsWith('/')||!!s.browsing;
+    shortcuts.hidden=!!input.value;
+    shortcuts.disabled=!s.ready||!!s.sending;
+    shortcuts.setAttribute('aria-expanded',String(!!s.browsing));
     s.matches=s.slash?matches:[];
-    menu.hidden=!s.slash||!matches.length||!!s.sending||!s.available;
-    if(s.query!==q){
-      s.query=q;s.choice=0;
+    menu.hidden=!s.slash||!matches.length||!!s.sending||!available;
+    const query=s.slash?q:null;
+    if(s.query!==query){
+      s.query=query;s.choice=0;
       menu.replaceChildren();
       if(s.slash)for(const [cmd,label] of matches){
         const b=node('button');b.type='button';
@@ -182,33 +220,43 @@ function createConversation(){
     }
     for(const [i,b] of Array.from(menu.children).entries()){
       b.disabled=!s.ready;
-      b.classList.toggle('chosen',i===s.choice);
+      b.classList.toggle('chosen',!s.browsing&&i===s.choice);
     }
   }
-  function update(s){
-    commands(s);
+  function update(s,available=s.available){
+    commands(s,available);
     submit.disabled=!s.ready||!!s.sending||!input.value.trim()||s.slash&&!s.matches.length;
     input.readOnly=!!s.sending;
     note.textContent=s.sending?'正在发送…':s.warning||s.reason||'';
     if(s.slash&&!s.warning&&s.ready&&!s.sending)note.textContent=s.matches.length?'选择后在当前终端执行':'请在终端中执行此命令';
     back.textContent=s.warning||s.reason?'去终端':'回到终端';
     back.hidden=!s.reason&&!s.warning&&!(s.slash&&!s.matches.length);
-    form.hidden=!s.available&&!input.value;
+    form.hidden=!available&&!input.value;
   }
   function schedule(s){
     clearTimeout(s.timer);
     if(!valid(s)||pageActivity.hidden||s.sending)return;
+    if(s.dirty){
+      s.dirty=false;
+      s.timer=setTimeout(()=>poll(s),10);
+      return;
+    }
     const fast=(!s.available&&Date.now()-s.opened<4000)||Date.now()<s.fastUntil;
-    const delay=fast?250:s.available&&!s.ready?700:1500;
+    // A subscription request can fail (e.g. the first transcript is not on disk yet).
+    // Slow polling only after a file event on this connection and binding.
+    const watching=s.watching&&s.confirmedSocket===events&&events?.readyState===WebSocket.OPEN;
+    const delay=fast?250:s.available&&!s.ready?(watching?1500:700):(watching?5000:1500);
     s.timer=setTimeout(()=>poll(s),delay);
   }
   function changed(address,kind){
     const s=session;
-    if(!valid(s)||s.target.address!==address||!['foreground','turn','status'].includes(kind))return;
-    s.fastUntil=Date.now()+1200;
-    if(!s.loading&&!s.sending&&!s.notified&&!pageActivity.hidden){
+    if(!valid(s)||s.target.address!==address||!['foreground','turn','status','chat'].includes(kind))return;
+    if(kind!=='chat')s.fastUntil=Date.now()+1200;
+    else if(s.watching)s.confirmedSocket=events;
+    if(s.loading){s.dirty=true;return}
+    if(!s.sending&&!s.notified&&!pageActivity.hidden){
       s.notified=true;clearTimeout(s.timer);
-      s.timer=setTimeout(()=>poll(s),80);
+      s.timer=setTimeout(()=>poll(s),kind==='chat'?10:80);
     }
   }
   async function poll(s){
@@ -222,11 +270,17 @@ function createConversation(){
       const binding=typeof data.binding==='string'?data.binding:'';
       if(s.binding&&s.binding!==binding){
         input.value='';input.style.height='';s.warning='';s.items=[];s.painted=false;
+        if(s.watching)syncChatWatch(null);
+        s.watching=false;
         latest.hidden=true;scroll.scrollTop=0;
       }
       const revision=typeof data.revision==='string'?data.revision:'';
-      const unchanged=data.available&&binding===s.binding&&revision&&revision===s.revision;
+      const unchanged=data.available&&binding===s.binding&&revision&&(revision===s.revision||!!data.unchanged&&s.painted);
       s.binding=binding;s.revision=revision;
+      if(chatWatchSupport&&data.available&&binding&&!s.watching){
+        s.confirmedSocket=null;s.watching=true;syncChatWatch(s.target);
+      }
+      else if(!data.available&&s.watching){s.watching=false;syncChatWatch(null)}
       s.ready=Boolean(data.available&&data.canSend&&binding&&revision);
       s.reason=typeof data.reason==='string'&&data.reason?data.reason:
         !data.available?'当前无法显示对话，请到终端查看。':
@@ -239,7 +293,8 @@ function createConversation(){
         form.hidden=false;
         input.style.height=Math.min(input.scrollHeight,144)+'px';
       }
-      update(s);
+      // Size the composer before paint computes the visible history height.
+      update(s,data.available);
       if(!unchanged||!s.items.length)paint(s,data);
       if(same&&resume.top!==null){
         scroll.scrollTop=resume.top;
@@ -275,6 +330,31 @@ function createConversation(){
       }
     }
   };
+  // Browsing is transient. Do not insert a slash, send a default action,
+  // or open the software keyboard just to inspect available commands.
+  shortcuts.onmousedown=e=>e.preventDefault();
+  shortcuts.onclick=()=>{
+    if(!session?.ready||session.sending||input.value)return;
+    session.browsing=!session.browsing;
+    update(session);
+    if(session.browsing&&!touchMode)menu.querySelector('button')?.focus({preventScroll:true});
+  };
+  panel.addEventListener('pointerdown',e=>{
+    if(!session?.browsing||menu.contains(e.target)||shortcuts.contains(e.target))return;
+    session.browsing=false;update(session);
+  });
+  panel.addEventListener('keydown',e=>{
+    if(!session?.browsing||composingKey(e))return;
+    if(e.key==='Escape'){
+      e.preventDefault();e.stopPropagation();
+      session.browsing=false;update(session);shortcuts.focus({preventScroll:true});
+    }else if(menu.contains(e.target)&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
+      e.preventDefault();e.stopPropagation();
+      const buttons=Array.from(menu.children);
+      const step=e.key==='ArrowDown'?1:-1;
+      buttons[(buttons.indexOf(e.target)+step+buttons.length)%buttons.length].focus();
+    }
+  },true);
   input.oninput=()=>{
     if(!session)return;
     input.style.height='auto';
@@ -305,7 +385,7 @@ function createConversation(){
   toggle.onclick=()=>session?close():open(find(current));
   pageActivity.addEventListener('change',()=>{
     if(!session)return;
-    if(pageActivity.hidden){clearTimeout(session.timer);session.version++;session.ready=false;update(session)}
+    if(pageActivity.hidden){clearTimeout(session.timer);session.version++;session.ready=false;session.watching=false;syncChatWatch(null);update(session)}
     else poll(session);
   });
   window.addEventListener('pagehide',()=>paused.clear());

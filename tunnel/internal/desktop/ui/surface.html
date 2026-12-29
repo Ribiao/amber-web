@@ -138,9 +138,14 @@ html:not(.touch) #term{margin:10px 6px 6px 16px}
   #dock[data-parked=true]:not([data-moving=true]) #grip::before{background:#ffbf7012}
 }
 </style>
+<script defer src="surface.js"></script>
+<script defer src="ghostty-web.js"></script>
+<script defer src="kitty-layout.js"></script>
+<script defer src="kitty.js"></script>
+<script defer src="vt-client.js"></script>
+<script defer src="screen.js"></script>
 </head>
 <body>
-<script src="surface.js"></script>
 <div id="term"></div>
 <button id="latest" hidden></button><div id="hint" hidden></div>
 <div id="dock" data-parked="true">
@@ -210,5 +215,4 @@ html:not(.touch) #term{margin:10px 6px 6px 16px}
 </section>
 </section>
 </div>
-<script src="ghostty-web.js"></script><script src="kitty-layout.js"></script><script src="kitty.js"></script><script src="vt-client.js"></script><script src="screen.js"></script>
 </body></html>

@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -11,6 +12,17 @@ type Message struct {
 }
 type part struct{ Type, Text string }
 type origin struct{ Kind string }
+
+var (
+	codexEventNeedle   = []byte(`"event_msg"`)
+	codexUserNeedle    = []byte(`"user_message"`)
+	codexAgentNeedle   = []byte(`"agent_message"`)
+	codexItemNeedle    = []byte(`"item_completed"`)
+	claudeUserNeedle   = []byte(`"user"`)
+	claudeAssistNeedle = []byte(`"assistant"`)
+	kimiPromptNeedle   = []byte(`"turn.prompt"`)
+	kimiLoopNeedle     = []byte(`"context.append_loop_event"`)
+)
 
 func text(parts []part, kind string) string {
 	var lines []string
@@ -27,6 +39,10 @@ func text(parts []part, kind string) string {
 func parse(agent, id string, line []byte) Message {
 	switch agent {
 	case "codex":
+		if !bytes.Contains(line, codexEventNeedle) ||
+			(!bytes.Contains(line, codexUserNeedle) && !bytes.Contains(line, codexAgentNeedle) && !bytes.Contains(line, codexItemNeedle)) {
+			break
+		}
 		var e struct {
 			Type    string
 			Payload struct {
@@ -59,6 +75,9 @@ func parse(agent, id string, line []byte) Message {
 			}
 		}
 	case "claude":
+		if !bytes.Contains(line, claudeUserNeedle) && !bytes.Contains(line, claudeAssistNeedle) {
+			break
+		}
 		var e struct {
 			Type, SessionID                       string
 			IsSidechain, IsMeta, IsCompactSummary bool
@@ -91,6 +110,9 @@ func parse(agent, id string, line []byte) Message {
 		}
 		return Message{e.Type, s}
 	case "kimi":
+		if !bytes.Contains(line, kimiPromptNeedle) && !bytes.Contains(line, kimiLoopNeedle) {
+			break
+		}
 		var e struct {
 			Type, AgentID, Trigger string
 			Origin                 origin

@@ -40,7 +40,7 @@ async function check(browser,touch){
     const file=new URL(route.request().url()).pathname.slice(1)||'index.html';
     if(file==='api'){
       const a=route.request().postDataJSON();
-      if(a.op==='list')return route.fulfill({json:rows});
+      if(a.op==='list')return route.fulfill({json:rows,headers:touch?{'Amber-Chat-Watch':'1'}:{}});
       if(a.op==='new'){
         assert.equal(a.program,'codex-chat');
         const t={Address:'t5',Created:5,Title:'新对话',Group:'Amber',Agent:'codex',Program:'codex',State:'live',Folder:'/demo'};
@@ -51,7 +51,7 @@ async function check(browser,touch){
         assert.deepEqual(Object.keys(a).sort(),['address','created','op','revision']);
         reads++;
         const chat=chats[a.address];
-        const json={...chat,revision:chat.binding+'-'+chat.messages.length};
+        const json={...chat,revision:chat.revision||chat.binding+'-'+chat.messages.length};
         if(a.revision===json.revision){delete json.messages;delete json.truncated}
         if(hold){
           hold=false;held();await new Promise(resolve=>{release=resolve});
@@ -73,11 +73,21 @@ async function check(browser,touch){
     if(!/^[a-z0-9.-]+$/.test(file))return route.abort();
     return route.fulfill({path:path.join(ui,file==='surface'?'surface.html':file)});
   });
-  await page.routeWebSocket('**/events',()=>{});
+  const subscriptions=[];
+  let eventSocket;
+  await page.routeWebSocket('**/events',socket=>{
+    eventSocket=socket;
+    socket.onMessage(raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.op==='watch-chat')subscriptions.push(msg.address||'');
+    });
+  });
+  let terminal,credit=0;
   await page.routeWebSocket('**/attach',ws=>ws.onMessage(msg=>{
     if(typeof msg!=='string'){wire.push(msg.toString());return}
     const data=JSON.parse(msg);
-    if(data.address)ws.send(JSON.stringify('ready'));
+    if(data.address){terminal=ws;ws.send(JSON.stringify('ready'))}
+    if(data.op==='credit')credit+=data.count;
   }));
   const click=s=>touch?page.tap(s):page.click(s);
   const hide=hidden=>page.evaluate(value=>{
@@ -88,6 +98,22 @@ async function check(browser,touch){
   await click('.recent');
   await page.waitForFunction(()=>active?.active());
   assert.equal(await page.isHidden('#chatPanel'),true,'terminal is the default view');
+  await page.evaluate(()=>{
+    const term=active.frame.contentWindow.amberTerminal,after=term.afterPaint;
+    window.paints=0;
+    term.afterPaint=ms=>{window.paints++;after(ms)};
+  });
+  await click('#chatToggle');
+  await page.waitForSelector('.chatCode pre');
+  assert.equal(await page.isVisible('#chatCompose'),true,'composer must be ready with the first snapshot');
+  const covered=await page.evaluate(()=>paints);
+  const payload=Buffer.from('covered-output');
+  terminal.send(payload);
+  await until(()=>credit===payload.length,'hidden terminal still releases credit');
+  await page.clock.fastForward(100);
+  assert.equal(await page.evaluate(()=>paints),covered,'chat skips covered paints');
+  await click('#chatToggle');
+  await page.waitForFunction(n=>paints>n,covered);
   assert.equal(await page.evaluate(()=>['codex','claude','kimi'].every(a=>conversation.supports({Agent:a}))),true);
   await click('#chatToggle');
   await page.waitForSelector('.chatCode pre');
@@ -111,6 +137,15 @@ async function check(browser,touch){
   await until(()=>reads===initialReads+1,'first foreground poll');
   await page.clock.fastForward(1500);
   await until(()=>reads===initialReads+2,'second foreground poll');
+  // No file notification yet: the ordinary poll above must run even
+  // when a native watcher was requested but the file does not yet exist.
+  if(touch){
+    await until(()=>subscriptions.at(-1)==='t1','watch current chat');
+    const before=reads;
+    eventSocket.send(JSON.stringify(['t1','chat']));
+    await page.clock.fastForward(100);
+    await until(()=>reads===before+1,'chat change refresh');
+  }else assert.deepEqual(subscriptions,[]);
   const eventReads=reads;
   await page.evaluate(()=>conversation.changed('t1','turn'));
   await page.clock.fastForward(100);
@@ -186,6 +221,47 @@ async function check(browser,touch){
   await click('#chatLatest');
   assert.equal(await page.evaluate(()=>get('chatScroll').scrollHeight-get('chatScroll').clientHeight-get('chatScroll').scrollTop<2),true);
 
+  const windowed=Array.from({length:100},(_,i)=>({role:'assistant',text:'row-'+i+'!'}));
+  Object.assign(chats.t1,{messages:windowed,revision:'full'});
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(()=>get('chatHistory').querySelectorAll('article').length===100);
+  for(const drop of [1,3]){
+    const top=await page.evaluate(()=>{
+      const items=[...get('chatHistory').querySelectorAll('article')];
+      window.kept=items.slice(0);
+      get('chatScroll').scrollTop=items[12].offsetTop;
+      return items[14].getBoundingClientRect().top;
+    });
+    windowed.splice(0,drop);
+    for(let n=0;n<drop;n++)windowed.push({role:'assistant',text:'tail-'+drop+'-'+n});
+    Object.assign(chats.t1,{revision:'shift-'+drop,truncated:true});
+    await page.clock.fastForward(1500);
+    await page.waitForFunction(d=>get('chatHistory').textContent.includes('tail-'+d+'-0'),drop);
+    assert.equal(await page.locator('.chatLimit').count(),1);
+    assert.equal(await page.locator('#chatHistory article').count(),100);
+    assert.equal(await page.evaluate(()=>kept.filter(el=>el.isConnected).length),100-drop);
+    assert.ok(Math.abs(await page.evaluate(()=>kept[14].getBoundingClientRect().top)-top)<=1);
+  }
+  windowed.shift();
+  windowed[10]={role:'assistant',text:'改写已有消息'};
+  windowed.push({role:'user',text:'新的末尾'});
+  chats.t1.revision='rewritten';
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(()=>get('chatHistory').textContent.includes('新的末尾'));
+  assert.equal(await page.evaluate(()=>kept.some(el=>el.isConnected)),false,'divergent window must rebuild');
+  assert.equal(await page.locator('#chatHistory article').nth(10).locator('.chatText').textContent(),'改写已有消息');
+  windowed[5]=windowed[1];
+  chats.t1.revision='duplicates';
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(text=>get('chatHistory').querySelectorAll('article')[5].textContent.includes(text),windowed[1].text);
+  await page.evaluate(()=>{window.kept=[...get('chatHistory').querySelectorAll('article')]});
+  windowed.shift();
+  windowed.push({role:'assistant',text:'重复消息之后'});
+  chats.t1.revision='ambiguous';
+  await page.clock.fastForward(1500);
+  await page.waitForFunction(()=>get('chatHistory').textContent.includes('重复消息之后'));
+  assert.equal(await page.evaluate(()=>kept.some(el=>el.isConnected)),false,'ambiguous overlap must rebuild');
+
   await click('#chatToggle');
   assert.equal(await page.locator('#chatHistory article').count(),0);
   assert.equal(await page.evaluate(()=>[...document.querySelectorAll('.terminalPane')].every(p=>!p.inert&&!p.hasAttribute('aria-hidden'))),true);
@@ -229,6 +305,21 @@ async function check(browser,touch){
   await page.waitForFunction(()=>current==='t5#5'&&!get('chatPanel').hidden);
   assert.match(await page.locator('#chatInput').getAttribute('placeholder'),/Codex/);
   await page.waitForFunction(()=>get('chatCompose').hidden===false);
+  const sentBeforeMenu=sent.length;
+  await click('#chatShortcuts');
+  await page.waitForSelector('#chatCommands button');
+  assert.equal(await input.inputValue(),'','browsing commands must not change the draft');
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  if(touch)await page.tap('#chatScroll',{position:{x:18,y:20}});
+  else{
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(()=>document.activeElement.querySelector('code').textContent),'/fork');
+    await page.keyboard.press('Escape');
+  }
+  assert.equal(await page.isHidden('#chatCommands'),true);
+  assert.equal(sent.length,sentBeforeMenu);
+  await input.fill('仍在输入');
+  assert.equal(await page.isHidden('#chatShortcuts'),true);
   await input.fill('/unknown');
   assert.equal(await page.isDisabled('#chatSubmit'),true);
   await input.fill('/');
