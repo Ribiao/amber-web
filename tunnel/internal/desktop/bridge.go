@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -323,7 +324,10 @@ func (s *server) api(w http.ResponseWriter, r *http.Request) {
 		// on the list request that precedes both kinds of WebSocket.
 		w.Header().Set("Amber-Resume", "1")
 		w.Header().Set("Amber-Resources", "1")
-		w.Header().Set("Amber-Chat-Watch", "1")
+		w.Header().Set("Amber-Surface-Preload", "1")
+		if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+			w.Header().Set("Amber-Chat-Watch", "1")
+		}
 	}
 	writeJSON(w, r, http.StatusOK, result)
 }

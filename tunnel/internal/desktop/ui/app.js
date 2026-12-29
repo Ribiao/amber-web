@@ -223,7 +223,7 @@ function remember(k){
 }
 let rows=[],current=null,active=null,loaded=false,events,refreshing,refreshAgain=false;
 let refreshTimer,eventTimer,noticeTimer,eventDelay=600,refreshRetries=0,leaving=false;
-let resumeChecks=false,chatWatchSupport=false,hiddenSince=pageActivity.hidden?Date.now():0;
+let resumeChecks=false,chatWatchSupport=false,surfacePreload=false,hiddenSince=pageActivity.hidden?Date.now():0;
 const cellMetrics=(()=>{
   let map={};
   try{map=JSON.parse(sessionStorage.getItem('amber.cellMetrics')||'{}')||{}}catch{}
@@ -800,6 +800,7 @@ async function api(data) {
   if(data.op==='list'){
     resumeChecks=res.headers.get('Amber-Resume')==='1';
     chatWatchSupport=res.headers.get('Amber-Chat-Watch')==='1';
+    surfacePreload=res.headers.get('Amber-Surface-Preload')==='1';
     hostUsage.enable(res.headers.get('Amber-Resources')==='1');
     reachedHost();
   }
@@ -1196,7 +1197,7 @@ function attachPane(slot,retries=0){
   // Start loading the VT, worker script and optional decoder in parallel with the iframe.
   const engine=window.amberVt?.();
   const keyInstance=window.amberKeyInstance?.();
-  if(chatWatchSupport)window.amberPrefetchWorker?.();
+  if(surfacePreload)window.amberPrefetchWorker?.();
   const output=window.amberStream?.open();
   const frame=node('iframe');frame.title='终端 '+t.Address;
   let ws,ready=false,surfaceReady=false,dimensions,initial,expires,credit=0,creditTimer,framed=false;
@@ -1468,7 +1469,7 @@ function attachPane(slot,retries=0){
     failed('终端界面加载失败');
   };
   frame.src=rendererURL+'#'+fontSize();slot.body.append(frame);
-  if(chatWatchSupport&&!ws){
+  if(surfacePreload&&!ws){
     const metrics=cellMetrics.get(fontSize());
     const w=slot.body.clientWidth,h=slot.body.clientHeight;
     if(metrics&&w>=40&&h>=24){

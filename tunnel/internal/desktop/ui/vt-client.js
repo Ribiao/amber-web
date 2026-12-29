@@ -67,20 +67,22 @@ async function openTerminalWorker(module, term, fail) {
   const stride=16;
 
   // Per-row sparse indices for live marks/links so partial row updates are O(row).
-  let liveRowMarks=[], liveRowLinks=[], liveUrlIndex=new Map();
+  let liveRowMarks=[], liveRowLinks=[];
   function resetLiveIndices(frame) {
     liveRowMarks=Array.from({length:frame.rows},()=>null);
     liveRowLinks=Array.from({length:frame.rows},()=>null);
-    liveUrlIndex=new Map();
-    for(let i=0;i<frame.urls.length;i++)liveUrlIndex.set(frame.urls[i],i);
     for(const [cellIdx,val] of frame.marks){
       const y=Math.floor(cellIdx/frame.cols);
       (liveRowMarks[y]??=new Map()).set(cellIdx,val);
     }
     for(const [cellIdx,val] of frame.links){
       const y=Math.floor(cellIdx/frame.cols);
-      (liveRowLinks[y]??=new Map()).set(cellIdx,val);
+      (liveRowLinks[y]??=new Map()).set(cellIdx,frame.urls[val]);
     }
+    // Keep only the current rows' targets. Never grow a URL dictionary
+    // across partial frames or retain overwritten links until a resize.
+    frame.links.clear();
+    frame.urls.length=0;
   }
   resetLiveIndices(live);
 
@@ -107,10 +109,7 @@ async function openTerminalWorker(module, term, fail) {
         for(const key of liveRowMarks[y].keys())live.marks.delete(key);
         liveRowMarks[y]=null;
       }
-      if(liveRowLinks[y]){
-        for(const key of liveRowLinks[y].keys())live.links.delete(key);
-        liveRowLinks[y]=null;
-      }
+      liveRowLinks[y]=null;
       if(decoded)dirtyDecode.add(y);
     }
     for(const [cellIdx,val] of patch.marks){
@@ -119,18 +118,9 @@ async function openTerminalWorker(module, term, fail) {
       live.marks.set(dst,val);
       (liveRowMarks[y]??=new Map()).set(dst,val);
     }
-    if(patch.links.size){
-      const remap=patch.urls.map(u=>{
-        let id=liveUrlIndex.get(u);
-        if(id===undefined){id=live.urls.length;live.urls.push(u);liveUrlIndex.set(u,id)}
-        return id;
-      });
-      for(const [cellIdx,urlIdx] of patch.links){
-        const idx=Math.floor(cellIdx/cols), x=cellIdx%cols, y=patch.changed[idx];
-        const dst=y*cols+x, mapped=remap[urlIdx];
-        live.links.set(dst,mapped);
-        (liveRowLinks[y]??=new Map()).set(dst,mapped);
-      }
+    for(const [cellIdx,urlIdx] of patch.links){
+      const idx=Math.floor(cellIdx/cols), x=cellIdx%cols, y=patch.changed[idx];
+      (liveRowLinks[y]??=new Map()).set(y*cols+x,patch.urls[urlIdx]);
     }
     live.history=patch.history;
     live.cursor=patch.cursor;
@@ -315,6 +305,7 @@ async function openTerminalWorker(module, term, fail) {
     },
     linkAt(y,x){
       const [frame,row]=locate(y);
+      if(frame===live)return liveRowLinks[row]?.get(row*live.cols+x)??null;
       return frame?.urls[frame.links.get(row*live.cols+x)]??null;
     },
     getGrapheme:(y,x)=>live.marks.get(y*live.cols+x),

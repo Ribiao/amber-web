@@ -18,7 +18,7 @@ async function terminal(browser,base,errors,touch,verify){
   await page.goto(base);
   await page.locator('.recent').first().click();
   await page.waitForFunction(()=>active?.active());
-  const worker=page.workers().find(w=>new URL(w.url()).pathname==='/vt-worker.js');
+  const worker=page.workers().find(w=>new URL(w.url()).pathname==='/vt-worker-bundle.js');
   assert.ok(worker,'the actual isolated VT is required');
   assert.equal(await worker.evaluate(async()=>{
     try { await fetch('/version.json');return true; } catch { return false; }

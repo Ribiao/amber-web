@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,13 @@ func TestMeshIntegration(t *testing.T) {
 	}
 	if res.Header.Get("Amber-Resources") != "1" {
 		t.Fatal("missing host metrics capability")
+	}
+	if res.Header.Get("Amber-Surface-Preload") != "1" {
+		t.Fatal("missing surface preload capability")
+	}
+	wantWatch := runtime.GOOS == "darwin" || runtime.GOOS == "linux"
+	if (res.Header.Get("Amber-Chat-Watch") == "1") != wantWatch {
+		t.Fatal("chat watch capability differs from the platform implementation")
 	}
 	var tabs []tab
 	if err = json.NewDecoder(res.Body).Decode(&tabs); err != nil || len(tabs) != 1 || tabs[0].Address != "t7" {

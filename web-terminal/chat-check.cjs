@@ -40,7 +40,7 @@ async function check(browser,touch){
     const file=new URL(route.request().url()).pathname.slice(1)||'index.html';
     if(file==='api'){
       const a=route.request().postDataJSON();
-      if(a.op==='list')return route.fulfill({json:rows});
+      if(a.op==='list')return route.fulfill({json:rows,headers:touch?{'Amber-Chat-Watch':'1'}:{}});
       if(a.op==='new'){
         assert.equal(a.program,'codex-chat');
         const t={Address:'t5',Created:5,Title:'新对话',Group:'Amber',Agent:'codex',Program:'codex',State:'live',Folder:'/demo'};
@@ -73,7 +73,15 @@ async function check(browser,touch){
     if(!/^[a-z0-9.-]+$/.test(file))return route.abort();
     return route.fulfill({path:path.join(ui,file==='surface'?'surface.html':file)});
   });
-  await page.routeWebSocket('**/events',()=>{});
+  const subscriptions=[];
+  let eventSocket;
+  await page.routeWebSocket('**/events',socket=>{
+    eventSocket=socket;
+    socket.onMessage(raw=>{
+      const msg=JSON.parse(raw);
+      if(msg.op==='watch-chat')subscriptions.push(msg.address||'');
+    });
+  });
   let terminal,credit=0;
   await page.routeWebSocket('**/attach',ws=>ws.onMessage(msg=>{
     if(typeof msg!=='string'){wire.push(msg.toString());return}
@@ -129,6 +137,15 @@ async function check(browser,touch){
   await until(()=>reads===initialReads+1,'first foreground poll');
   await page.clock.fastForward(1500);
   await until(()=>reads===initialReads+2,'second foreground poll');
+  // No file notification yet: the ordinary poll above must run even
+  // when a native watcher was requested but the file does not yet exist.
+  if(touch){
+    await until(()=>subscriptions.at(-1)==='t1','watch current chat');
+    const before=reads;
+    eventSocket.send(JSON.stringify(['t1','chat']));
+    await page.clock.fastForward(100);
+    await until(()=>reads===before+1,'chat change refresh');
+  }else assert.deepEqual(subscriptions,[]);
   const eventReads=reads;
   await page.evaluate(()=>conversation.changed('t1','turn'));
   await page.clock.fastForward(100);

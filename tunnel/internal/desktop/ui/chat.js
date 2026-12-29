@@ -242,7 +242,9 @@ function createConversation(){
       return;
     }
     const fast=(!s.available&&Date.now()-s.opened<4000)||Date.now()<s.fastUntil;
-    const watching=chatWatchSupport&&s.watching&&events?.readyState===WebSocket.OPEN;
+    // A subscription request can fail (e.g. the first transcript is not on disk yet).
+    // Slow polling only after a file event on this connection and binding.
+    const watching=s.watching&&s.confirmedSocket===events&&events?.readyState===WebSocket.OPEN;
     const delay=fast?250:s.available&&!s.ready?(watching?1500:700):(watching?5000:1500);
     s.timer=setTimeout(()=>poll(s),delay);
   }
@@ -250,6 +252,7 @@ function createConversation(){
     const s=session;
     if(!valid(s)||s.target.address!==address||!['foreground','turn','status','chat'].includes(kind))return;
     if(kind!=='chat')s.fastUntil=Date.now()+1200;
+    else if(s.watching)s.confirmedSocket=events;
     if(s.loading){s.dirty=true;return}
     if(!s.sending&&!s.notified&&!pageActivity.hidden){
       s.notified=true;clearTimeout(s.timer);
@@ -266,13 +269,17 @@ function createConversation(){
       if(!valid(s)||stamp!==s.version)return;
       const binding=typeof data.binding==='string'?data.binding:'';
       if(s.binding&&s.binding!==binding){
-        input.value='';input.style.height='';s.warning='';s.items=[];s.painted=false;s.watching=false;
+        input.value='';input.style.height='';s.warning='';s.items=[];s.painted=false;
+        if(s.watching)syncChatWatch(null);
+        s.watching=false;
         latest.hidden=true;scroll.scrollTop=0;
       }
       const revision=typeof data.revision==='string'?data.revision:'';
       const unchanged=data.available&&binding===s.binding&&revision&&(revision===s.revision||!!data.unchanged&&s.painted);
       s.binding=binding;s.revision=revision;
-      if(data.available&&binding&&!s.watching){s.watching=true;syncChatWatch(s.target)}
+      if(chatWatchSupport&&data.available&&binding&&!s.watching){
+        s.confirmedSocket=null;s.watching=true;syncChatWatch(s.target);
+      }
       else if(!data.available&&s.watching){s.watching=false;syncChatWatch(null)}
       s.ready=Boolean(data.available&&data.canSend&&binding&&revision);
       s.reason=typeof data.reason==='string'&&data.reason?data.reason:

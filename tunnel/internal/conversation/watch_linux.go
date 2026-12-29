@@ -34,10 +34,17 @@ func WatchFile(ctx context.Context, path string, onChange func()) {
 	defer unix.Close(wake[0])
 	defer unix.Close(wake[1])
 
+	woke := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
+		defer close(woke)
 		_, _ = unix.Write(wake[1], []byte{1})
 	})
-	defer stop()
+	// The callback must finish before the pipe descriptor can be reused.
+	defer func() {
+		if !stop() {
+			<-woke
+		}
+	}()
 
 	pfds := []unix.PollFd{
 		{Fd: int32(ifd), Events: unix.POLLIN},
