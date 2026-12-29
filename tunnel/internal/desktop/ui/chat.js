@@ -10,7 +10,7 @@ function createConversation(){
   const supports=t=>Object.hasOwn(agents,agentOf(t));
   // Inactive tabs retain no message DOM or polling. Restore transient
   // input only after the server confirms the very same conversation.
-  const menu=get('chatCommands');
+  const menu=get('chatCommands'),shortcuts=get('chatShortcuts');
   const actions=[
     ['/resume','恢复历史会话'],['/fork','从当前会话分支','codex'],
     ['/model','选择模型'],['/status','查看状态','codex','claude'],
@@ -57,6 +57,7 @@ function createConversation(){
     clearTimeout(session.timer);
     syncChatWatch(null);
     session=null;menu.hidden=true;menu.replaceChildren();
+    shortcuts.setAttribute('aria-expanded','false');
     history.replaceChildren();
     input.value='';input.style.height='';input.readOnly=false;
     latest.hidden=form.hidden=true;submit.disabled=true;
@@ -108,8 +109,9 @@ function createConversation(){
   function message(m,s){
     const own=m.role==='user',row=node('article','',own?'question':'answer');
     const by=node('div','','chatBy');
-    if(!own)by.append(compactTabIcon({Agent:s.agent}));
-    by.append(node('strong',own?'你':s.label),copy(m.text,'复制这条消息'));
+    if(own)row.setAttribute('aria-label','你');
+    else by.append(compactTabIcon({Agent:s.agent}),node('strong',s.label));
+    by.append(copy(m.text,'复制这条消息'));
     row.append(by);
     // Text nodes only, even for model-generated markup, links and images.
     let blocks=m.text.split(/^\x60{3}([^\n]*)\n?/gm);
@@ -191,14 +193,19 @@ function createConversation(){
     if(follow)bottom();
     else{scroll.scrollTop=oldTop;latest.hidden=nearEnd()}
   }
-  function commands(s){
+  function commands(s,available=s.available){
     const q=input.value.trim().toLowerCase();
     const matches=actions.filter(([cmd,,...agents])=>cmd.startsWith(q)&&(!agents.length||agents.includes(s.agent)));
-    s.slash=q.startsWith('/');
+    if(input.value||!s.ready||s.sending)s.browsing=false;
+    s.slash=q.startsWith('/')||!!s.browsing;
+    shortcuts.hidden=!!input.value;
+    shortcuts.disabled=!s.ready||!!s.sending;
+    shortcuts.setAttribute('aria-expanded',String(!!s.browsing));
     s.matches=s.slash?matches:[];
-    menu.hidden=!s.slash||!matches.length||!!s.sending||!s.available;
-    if(s.query!==q){
-      s.query=q;s.choice=0;
+    menu.hidden=!s.slash||!matches.length||!!s.sending||!available;
+    const query=s.slash?q:null;
+    if(s.query!==query){
+      s.query=query;s.choice=0;
       menu.replaceChildren();
       if(s.slash)for(const [cmd,label] of matches){
         const b=node('button');b.type='button';
@@ -213,18 +220,18 @@ function createConversation(){
     }
     for(const [i,b] of Array.from(menu.children).entries()){
       b.disabled=!s.ready;
-      b.classList.toggle('chosen',i===s.choice);
+      b.classList.toggle('chosen',!s.browsing&&i===s.choice);
     }
   }
-  function update(s){
-    commands(s);
+  function update(s,available=s.available){
+    commands(s,available);
     submit.disabled=!s.ready||!!s.sending||!input.value.trim()||s.slash&&!s.matches.length;
     input.readOnly=!!s.sending;
     note.textContent=s.sending?'正在发送…':s.warning||s.reason||'';
     if(s.slash&&!s.warning&&s.ready&&!s.sending)note.textContent=s.matches.length?'选择后在当前终端执行':'请在终端中执行此命令';
     back.textContent=s.warning||s.reason?'去终端':'回到终端';
     back.hidden=!s.reason&&!s.warning&&!(s.slash&&!s.matches.length);
-    form.hidden=!s.available&&!input.value;
+    form.hidden=!available&&!input.value;
   }
   function schedule(s){
     clearTimeout(s.timer);
@@ -279,7 +286,8 @@ function createConversation(){
         form.hidden=false;
         input.style.height=Math.min(input.scrollHeight,144)+'px';
       }
-      update(s);
+      // Size the composer before paint computes the visible history height.
+      update(s,data.available);
       if(!unchanged||!s.items.length)paint(s,data);
       if(same&&resume.top!==null){
         scroll.scrollTop=resume.top;
@@ -315,6 +323,31 @@ function createConversation(){
       }
     }
   };
+  // Browsing is transient. Do not insert a slash, send a default action,
+  // or open the software keyboard just to inspect available commands.
+  shortcuts.onmousedown=e=>e.preventDefault();
+  shortcuts.onclick=()=>{
+    if(!session?.ready||session.sending||input.value)return;
+    session.browsing=!session.browsing;
+    update(session);
+    if(session.browsing&&!touchMode)menu.querySelector('button')?.focus({preventScroll:true});
+  };
+  panel.addEventListener('pointerdown',e=>{
+    if(!session?.browsing||menu.contains(e.target)||shortcuts.contains(e.target))return;
+    session.browsing=false;update(session);
+  });
+  panel.addEventListener('keydown',e=>{
+    if(!session?.browsing||composingKey(e))return;
+    if(e.key==='Escape'){
+      e.preventDefault();e.stopPropagation();
+      session.browsing=false;update(session);shortcuts.focus({preventScroll:true});
+    }else if(menu.contains(e.target)&&(e.key==='ArrowDown'||e.key==='ArrowUp')){
+      e.preventDefault();e.stopPropagation();
+      const buttons=Array.from(menu.children);
+      const step=e.key==='ArrowDown'?1:-1;
+      buttons[(buttons.indexOf(e.target)+step+buttons.length)%buttons.length].focus();
+    }
+  },true);
   input.oninput=()=>{
     if(!session)return;
     input.style.height='auto';

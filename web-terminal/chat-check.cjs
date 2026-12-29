@@ -97,6 +97,7 @@ async function check(browser,touch){
   });
   await click('#chatToggle');
   await page.waitForSelector('.chatCode pre');
+  assert.equal(await page.isVisible('#chatCompose'),true,'composer must be ready with the first snapshot');
   const covered=await page.evaluate(()=>paints);
   const payload=Buffer.from('covered-output');
   terminal.send(payload);
@@ -287,6 +288,21 @@ async function check(browser,touch){
   await page.waitForFunction(()=>current==='t5#5'&&!get('chatPanel').hidden);
   assert.match(await page.locator('#chatInput').getAttribute('placeholder'),/Codex/);
   await page.waitForFunction(()=>get('chatCompose').hidden===false);
+  const sentBeforeMenu=sent.length;
+  await click('#chatShortcuts');
+  await page.waitForSelector('#chatCommands button');
+  assert.equal(await input.inputValue(),'','browsing commands must not change the draft');
+  assert.equal(await page.isDisabled('#chatSubmit'),true);
+  if(touch)await page.tap('#chatScroll',{position:{x:18,y:20}});
+  else{
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(()=>document.activeElement.querySelector('code').textContent),'/fork');
+    await page.keyboard.press('Escape');
+  }
+  assert.equal(await page.isHidden('#chatCommands'),true);
+  assert.equal(sent.length,sentBeforeMenu);
+  await input.fill('仍在输入');
+  assert.equal(await page.isHidden('#chatShortcuts'),true);
   await input.fill('/unknown');
   assert.equal(await page.isDisabled('#chatSubmit'),true);
   await input.fill('/');
